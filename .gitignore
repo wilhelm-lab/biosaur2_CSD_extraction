@@ -1,0 +1,20 @@
+# Ignore everything:
+*
+# particularly build dirs
+build/*
+
+# Do not ignore these files:
+!.gitignore
+!*.ipynb
+!*.md
+!*.py
+!*.yml
+!*.yaml
+!*.sh
+!*.rb   # ruby
+!*.toml
+
+!requirements_frozen.txt
+
+# ...even if they are in subdirectories
+!*/
