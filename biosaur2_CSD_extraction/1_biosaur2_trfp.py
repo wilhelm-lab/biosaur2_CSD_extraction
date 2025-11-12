@@ -54,6 +54,7 @@ import pandas as pd
 from psm_utils.io import read_file
 from psm_utils.psm import PSM
 from pyteomics import mzml
+from codebase.charge_state_utils import create_csd_vector_columns, peptide_length_unimod, number_of_basic_sites
 
 # constant
 mzTol = 5e-6
@@ -414,6 +415,17 @@ def read_MQ(
     psms = read_file(
         str(msms_file)
     )  # this returns a PSMList object (a list of PSM obj., each w/ extracted info from MQ file); expects filepath as string
+    
+    
+
+    # for logging purposes
+    logging.info("creating psms worked.")
+    psm_frame = pd.DataFrame(
+        [mq_to_dict(psm) for psm in psms]
+    )
+    logger.info(psm_frame, extra={"header": f"psm_frame (parsed MQ output), shape={psm_frame.shape}"})
+
+
 
     # transform variable modificatins to UNIMOD notation
     # for (mq_mod, unimod) in modification_mapping.items():
@@ -428,9 +440,26 @@ def read_MQ(
         (modification_mapping[p], [p.split()[-1].strip("()")]) for p in fixed_mods
     ]
     # TODO might want to handle TMT later (?)
-    # CAM is added per default
-    if ("UNIMOD:4", ["C"]) not in fixed_mod_tuples:
+    # check if CAM is present in dataset and only then add to fixed modifications
+    seq_w_cys = None
+    for psm in psms:
+        if 'C' in psm.peptidoform.sequence:
+            seq_w_cys = psm
+            break
+    
+    number_cys = seq_w_cys.peptidoform.sequence.count('C')
+    modified_sequence = seq_w_cys.peptidoform.modified_sequence
+    modified_sequence = f'[]-{modified_sequence}' if not modified_sequence.startswith('[') else modified_sequence
+    modified_sequence = f'{modified_sequence}-[]' if not modified_sequence.endswith('[') else modified_sequence
+    mono_mass_seq = compute_monoisotopic_mass(modified_sequence) + 57.021464 * number_cys
+    mass_seq = seq_w_cys.precursor_mz * seq_w_cys.get_precursor_charge() - seq_w_cys.get_precursor_charge() * 1.007276467
+
+    if ("UNIMOD:4", ["C"]) not in fixed_mod_tuples and mass_seq >= mono_mass_seq - 1.0 and mass_seq <= mono_mass_seq + 1.0:
         fixed_mod_tuples.append(("UNIMOD:4", ["C"]))
+    
+    # CAM is added per default
+    #if ("UNIMOD:4", ["C"]) not in fixed_mod_tuples:
+        #fixed_mod_tuples.append(("UNIMOD:4", ["C"]))
 
     # this combo of 2 commands adds so-far-missing annotations for fixed mods --> changed to Unimod
     psms.add_fixed_modifications(fixed_mod_tuples)
@@ -1078,6 +1107,7 @@ def extract_csd_of_1mq_file_per_raw(msms_file_path: Path):
 
     # extract fixed modifications from summary.txt --> assumption: all raw files of a search share the same fixed mods
     # TODO later: might want to differentiate raw files, look at commit 7bc647c90ce088ef38a5cecbd5f95a5585e9c222 (but needs some more work)
+    logging.info(f'{msms_file_path.parent}/summary.txt')
     summary = pd.read_csv(msms_file_path.parent / "summary.txt", sep="\t")
     fixed_mod_cols = [
         col
@@ -1256,10 +1286,65 @@ def extract_csd_of_1mq_file_per_raw(msms_file_path: Path):
             },
             inplace=True,
         )
+
+        # formatting and sanity checks of csd_table (previously 4_combine_proj_csd_per_raw.ipynb)
+        # additional columns
+        # need to have a second column like this, cause proforma column (or whatever seq. column used) in overwritten in hugginface dataset class of dlomix
+        csd_table["proforma"] = csd_table["modified_sequence"]
+
+        # add missing charges to csd_table
+        cols_charge_states = ['1', '2', '3', '4', '5', '6']
+        for charge in cols_charge_states:
+            if charge not in csd_table.columns:
+                csd_table[charge] = np.nan
+        csd_table = create_csd_vector_columns(csd_table, charge_cols = ["1", "2", "3", "4", "5", "6"])
+        
+        # delete old CSD vector columns
+        #csd_table = csd_table.drop(["most_abundant_charge_state", "observed_charge_states", "charge_state_dist"], axis=1) # some error when activated and columns not present
+
+        csd_table["peptide_length"] = csd_table["proforma"].apply(peptide_length_unimod)
+        csd_table["number_of_basic_sites"] = csd_table["proforma"].apply(number_of_basic_sites)
+
+        # drop rows where all values of the columns 1 2	3 4	5 6 are NaN or zero
+        csd_table = csd_table.dropna(subset=cols_charge_states, how='all')  
+        csd_table = csd_table[~(csd_table[cols_charge_states] == 0).all(axis=1)]
+
+        # drop rows with ambiguous sequences ";" in seq. column
+        #csd_table = csd_table[~csd_table['modified_sequence'].str.contains(';')]
+
         csd_table = csd_table.reindex(columns=sorted(csd_table.columns))
         csd_table.to_parquet(
             csd_output, index=False
         )  # save the CSD per feature groups - not yet aggregated to peptides & with abs. intensity values
+
+        '''# add metadata and dataset stats if wanted
+        if meta:
+            metadata = pd.read_csv(
+                '/cmnfs/proj/CSD_pred/seitz_datasets/biosaur_MS1_extraction/project_wise_agg/metadata_prepared/combined_metadata_encoded_stats.csv', 
+                index_col=0,
+                converters={
+                    'PTM': literal_eval, 
+                    "actual_PTMs": literal_eval,
+
+                    "experiment_type_vector": literal_eval,
+                    "dummy_experiment_type_vector": literal_eval,
+
+                    "instrument_vector": literal_eval, 
+                    "dummy_instrument_vector": literal_eval,
+
+                    "MQ_version_vector": literal_eval,
+                    "dummy_MQ_version_vector": literal_eval,
+
+                    "PXD_id_vector": literal_eval,
+                    "dummy_PXD_id_vector": literal_eval,
+                }  # parse the content of these columns to lists - otherwise string
+            )
+
+            csd_table = csd_table.merge(
+                metadata,
+                on="PXD_id",
+                how="left",
+            )'''
 
     logging.info(f"CSD processing of all raw files of {msms_file_path} completed")
 
