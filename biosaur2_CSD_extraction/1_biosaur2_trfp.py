@@ -414,6 +414,17 @@ def read_MQ(
     psms = read_file(
         str(msms_file)
     )  # this returns a PSMList object (a list of PSM obj., each w/ extracted info from MQ file); expects filepath as string
+    
+    
+
+    # for logging purposes
+    logging.info("creating psms worked.")
+    psm_frame = pd.DataFrame(
+        [mq_to_dict(psm) for psm in psms]
+    )
+    logger.info(psm_frame, extra={"header": f"psm_frame (parsed MQ output), shape={psm_frame.shape}"})
+
+
 
     # transform variable modificatins to UNIMOD notation
     # for (mq_mod, unimod) in modification_mapping.items():

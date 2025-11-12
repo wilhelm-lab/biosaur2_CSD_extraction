@@ -36,12 +36,15 @@ fi
 
 echo "start job"
 
-# DON'T run ThermoRawFileParser mzml creation & incl. biosaur2 feature extraction,
+# DON'T run ThermoRawFileParser mzml creation & incl. bio#saur2 feature extraction,
 # overwrite existing files
 # run biosaur post-processing
 # DON'T run TRFP XIC
 # min & max charge default values (1 & 6)
-/usr/bin/time -vo "slurm_output/${SPEC_ID}_run_stats.txt" python 1_biosaur2_trfp.py --root /cmnfs/proj/CSD_pred/proteometools_prospect --overwrite
+#/usr/bin/time -vo "slurm_output/${SPEC_ID}_run_stats.txt" python 1_biosaur2_trfp.py --root /cmnfs/proj/CSD_pred/proteometools_prospect --overwrite
 
+#/usr/bin/time -vo "slurm_output/${SPEC_ID}_run_stats.txt" python 1_biosaur2_trfp.py --root /cmnfs/proj/CSD_pred/ayla_proteometools_subset2 --overwrite
+#/usr/bin/time -vo "slurm_output/${SPEC_ID}_run_stats.txt" python 1_biosaur2_trfp.py --root /cmnfs/proj/CSD_pred/seitz_ptm_integration/ptm_example --overwrite
+/usr/bin/time -vo "slurm_output/${SPEC_ID}_run_stats.txt" python 1_biosaur2_trfp.py --root /cmnfs/proj/CSD_pred/seitz_ptm_integration/ptm_example2 --overwrite -t -b
 
 echo "job done"
