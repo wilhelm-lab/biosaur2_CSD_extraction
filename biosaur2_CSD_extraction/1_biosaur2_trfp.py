@@ -102,23 +102,28 @@ logger.addHandler(ch)
 # New modification mapping with UNIMOD
 # modification_mapping_pre = {
 modification_mapping = {
-    "ac": "UNIMOD:1",
-    "Acetyl": "UNIMOD:1",
-    "Acetyl (Protein N-term)": "UNIMOD:1",
-    "ca": "UNIMOD:4",
-    "cam": "UNIMOD:4",
-    "cy": "UNIMOD:312",
-    "Carbamidomethyl (C)": "UNIMOD:4",
-    "Carbamidomethyl": "UNIMOD:4",
-    "di": "UNIMOD:425",
-    "de": "UNIMOD:7",
-    "Deamidation (NQ)": "UNIMOD:7",
-    "gl": "UNIMOD:27",
-    "ph": "UNIMOD:21",
-    "Phospho (STY)": "UNIMOD:21",
-    "Phospho": "UNIMOD:21",
-    "ox": "UNIMOD:35",
-    "Oxidation (M)": "UNIMOD:35",
+    "ac": ["UNIMOD:1"],
+    "Acetyl": ["UNIMOD:1"],
+    "Acetyl (Protein N-term)": ["UNIMOD:1"],
+    "ca": ["UNIMOD:4"],
+    "cam": ["UNIMOD:4"],
+    "ci": ["UNIMOD:7"],
+    "cy": ["UNIMOD:312"],
+    "Carbamidomethyl (C)": ["UNIMOD:4"],
+    "Carbamidomethyl": ["UNIMOD:4"],
+    "di": ["UNIMOD:425", # dioxidation
+           "UNIMOD:36"], # dimethylation -> also add dimethylation of Proline?
+    "de": ["UNIMOD:7"],
+    "Deamidation (NQ)": ["UNIMOD:7"],
+    "ga": ["UNIMOD:1412"], # mass of galactose = glucose, no entry in UNIMOD -> only decide on raw file name?
+    "gl": ["UNIMOD:27", "UNIMOD:28", "UNIMOD:359", # pyro-Glu
+           "UNIMOD:121", "UNIMOD:535"], # ubiquitin/GlyGly -> also add heavy GlyGly in SILAC?
+    "me": ["UNIMOD:329"],
+    "ph": ["UNIMOD:21"],
+    "Phospho (STY)": ["UNIMOD:21"],
+    "Phospho": ["UNIMOD:21"],
+    "ox": ["UNIMOD:35"],
+    "Oxidation (M)": ["UNIMOD:35"],
 }
 # round_bracket_modification_mapping = { f'({k})' : f'[{v}]' for k, v in modification_mapping_pre.items()}
 # square_bracket_modification_mapping = { f'[{k}]' : f'[{v}]' for k, v in modification_mapping_pre.items()}
@@ -335,14 +340,21 @@ def compute_monoisotopic_mass(modified_sequence: str):
         "[UNIMOD:1342]": 329.226595,  # other TMT
         "[]": 0.0,
         "[UNIMOD:1]": 42.010565,  # Acetylation
-        "[UNIMOD:21]": 79.966331,  # Phosphorylation
-        "[UNIMOD:35]": 15.994915,  # Hydroxylation
         "[UNIMOD:4]": 57.021464,  # Carbamidomethyl
         "[UNIMOD:5]": 43.005814,  # Carbamyl
         "[UNIMOD:7]": 0.984016,  # Deamidation
-        "[UNIMOD:312]": 119.004099,  # Cysteinylation
-        "[UNIMOD:425]": 31.989829,  # dihydroxy
+        "[UNIMOD:21]": 79.966331,  # Phosphorylation
         "[UNIMOD:27]": -18.010565,  # Pyro-glu from E
+        "[UNIMOD:28]": -17.026549,  # Pyro-glu from Q
+        "[UNIMOD:35]": 15.994915,  # Hydroxylation
+        "[UNIMOD:36]": 28.0313, # Dimethylation
+        "[UNIMOD:121]": 114.042927, # Ubiqutination
+        "[UNIMOD:312]": 119.004099,  # Cysteinylation
+        "[UNIMOD:329]": 18.037835, # Monomethylation
+        "[UNIMOD:359]": 13.979265,  # Pyro-glu from P
+        "[UNIMOD:425]": 31.989829,  # dihydroxy
+        #"[UNIMOD:535]": 383.228103, # Ubiqutination??
+        "[UNIMOD:1412]": 283.036187, #OGlcNAc = OGalNAc
     }
 
     total_mass = 0.0
@@ -354,6 +366,12 @@ def compute_monoisotopic_mass(modified_sequence: str):
             total_mass += AA_MASSES[part]
         elif part in MOD_MASSES:
             total_mass += MOD_MASSES[part]
+    # add mass of C-terminus again if modification there
+    # TODO change if C-terminal modifications will be present at some point
+    if re.search('-\[UNIMOD:\d{1,4}\]$', modified_sequence) is not None:
+        total_mass += MASSES["C_TERMINUS"]
+    if re.search('^\[UNIMOD:\d{1,4}\]-', modified_sequence) is not None:
+        total_mass += MASSES["N_TERMINUS"]
 
     return total_mass
 
@@ -396,7 +414,76 @@ def mq_to_dict(p: PSM) -> dict:
         "source": p.source,
         "rt": p.retention_time,
         "decoy": p.is_decoy,
+        "properties": p.peptidoform.properties,
     }
+
+
+def parse_modifications(psm_frame: pd.DataFrame) -> dict:
+    modifications_n_term = {
+        "UNIMOD:1": True,
+        "UNIMOD:4": True,
+        "UNIMOD:7": True,
+        "UNIMOD:21": False,
+        "UNIMOD:27": True,
+        "UNIMOD:28": True,
+        "UNIMOD:35": False,
+        "UNIMOD:36": True, # dimethylation
+        "UNIMOD:121": True,
+        "UNIMOD:312": False,
+        "UNIMOD:329": True,
+        "UNIMOD:359": False, # pyro-Glu
+        "UNIMOD:425": False, # dioxidation
+        "UNIMOD:535": False, # ubiquitin/GlyGly -> also add heavy GlyGly in SILAC?
+        "UNIMOD:1412": False, # mass of galactose = glucose, no entry in UNIMOD -> only decide on raw file name?
+    }
+
+    parsed_seqs = {}
+    for index, seq in enumerate(psm_frame['proforma']):
+        if re.search('\[\w+\]', seq) is not None:
+            # add empty brackets at start and end of sequences for correct mass calculation
+            if not seq.startswith('['):
+                seq = f'[]-{seq}'
+            if not seq.endswith(']'):
+                seq = f'{seq}-[]'
+            # which modifications in UNIMOD possible with present MQ annotations
+            mods_present = re.finditer('\[\w+\]', seq)
+            mods = {}
+            for mod in mods_present:
+                mods[mod.span()[0]] = mod
+            poss_unimods = {}
+            for start_pos in mods.keys():
+                poss_unimods[start_pos] = modification_mapping[mods[start_pos].group()[1:-1]]
+            # generate all sequences that are possible (various UNIMOD IDs for one MQ abbreviation!)
+            poss_seqs = [seq]
+            for start_pos in mods.keys():
+                new_seqs = []
+                # add both:. N-terminal modification and modification at first amino acid -> information would be present in 'Modifications' column in msms.txt
+                if start_pos == 0:
+                    for unimod in poss_unimods[start_pos]:
+                        if modifications_n_term[unimod]:
+                            new_seqs.append(poss_seqs[0].replace(mods[start_pos].group()[1:-1], unimod, 1))
+                        seq_split = re.split('\[\w+\]-', poss_seqs[0])
+                        new_seqs.append(f'[]-{seq_split[1][0]}[{unimod}]{seq_split[1][1:]}')
+                # generate a new sequence for each UNIMOD modification possible at one position
+                for old_seq in poss_seqs:
+                    for unimod in poss_unimods[start_pos]:
+                        new_seqs.append(old_seq.replace(mods[start_pos].group()[1:-1], unimod, 1))
+                poss_seqs = new_seqs
+            matches = []
+            measured_mass = psm_frame.loc[index, 'precursor_mz'] * psm_frame.loc[index, 'charge'] - psm_frame.loc[index, 'charge'] * 1.007276467
+            # check which monoisotopic masses of possible parsed sequences match with the mass of the sequence
+            for poss_seq in poss_seqs:
+                theoretical_mass = compute_monoisotopic_mass(poss_seq)
+                # fixed modifications not already present -> TODO add before?? possible?? also other fixed modifications possible
+                if measured_mass - theoretical_mass > 50:
+                    theoretical_mass += 57.021464 * seq.count('C')
+                # check if mass of parsed sequence equal to measured mass of precursor
+                if theoretical_mass - 1.0 <= measured_mass and theoretical_mass + 1.0 >= measured_mass:
+                    matches.append(poss_seq)
+            if len(matches) == 0:
+                logging.info(f'{seq} had no matches despite following possible sequences: {poss_seqs}')
+            parsed_seqs[seq] = matches
+    return parsed_seqs
 
 
 def read_MQ(
@@ -412,28 +499,35 @@ def read_MQ(
 
     logging.info(f"Reading PSMs from {msms_file}.")
     # from compomics psm_utils repo
-    psms = read_file(
-        str(msms_file)
-    )  # this returns a PSMList object (a list of PSM obj., each w/ extracted info from MQ file); expects filepath as string
-    
-    
+    try:
+        psms = read_file(
+            str(msms_file)
+        )  # this returns a PSMList object (a list of PSM obj., each w/ extracted info from MQ file); expects filepath as string
+    except UnicodeDecodeError:#TODO which exception:
+        logging.info(f'Could not read {msms_file}.')
+        return None
 
     # for logging purposes
     logging.info("creating psms worked.")
     psm_frame = pd.DataFrame(
         [mq_to_dict(psm) for psm in psms]
     )
-    logger.info(psm_frame, extra={"header": f"psm_frame (parsed MQ output), shape={psm_frame.shape}"})
+    #logger.info(psm_frame, extra={"header": f"psm_frame (parsed MQ output), shape={psm_frame.shape}"})
 
 
-
-    # transform variable modificatins to UNIMOD notation
+    # transform variable modifications to UNIMOD notation
     # for (mq_mod, unimod) in modification_mapping.items():
     #     psm_frame['proforma'] = psm_frame['proforma'].apply(lambda s: s.replace(mq_mod, unimod))
     # TODO on datasets where mods are not annotated in [] in MQ sequence, but maybe in (), check how to integrate this
-    psms.rename_modifications(
-        modification_mapping
-    )  # based on a dict (modification_mapping), renames mods in every PSM of the psms dict
+    #psms.rename_modifications(
+        #modification_mapping
+    #)  # based on a dict (modification_mapping), renames mods in every PSM of the psms dict
+    parsed_seqs = parse_modifications(psm_frame) # parse modifications to UNIMOD
+    # add first match to psm_frame -> TODO duplicate entry if multiple??
+    psm_seqs = [parsed_seqs[seq][0] if seq in parsed_seqs.keys() else seq for seq in psm_frame['proforma']]
+    psm_frame['proforma'] = psm_seqs
+    logging.info(psm_frame.loc[0, 'proforma'])
+
 
     #  fixed modifications specific per rawfile, parsed from summary.txt
     fixed_mod_tuples = [
@@ -587,7 +681,7 @@ def matching_idx(
         faims_mode (bool, optional): _description_. Defaults to False.
         se_cv (str, optional): column name to access CV in single entry. Defaults to None.
         use_charge (bool, optional): _description_. Defaults to False.
-        se_charge (str, optional): column name to access CV in single entry. Defaults to None.
+        se_charge (str, optional): column name to access charge in single entry. Defaults to None.
 
     Returns:
         pd.Index: index object, subset of df.index following the criteria
@@ -1120,6 +1214,8 @@ def extract_csd_of_1mq_file_per_raw(msms_file_path: Path):
             fixed_mods.extend(list(set(summary[col].dropna().values)))
 
     psm_frame = read_MQ(msms_file_path, fixed_mods)
+    if psm_frame is None:
+        return
 
     # iterate over all rawfiles in the msms.txt
     for rf_name, psms in psm_frame.groupby("run"):
@@ -1310,41 +1406,12 @@ def extract_csd_of_1mq_file_per_raw(msms_file_path: Path):
         csd_table = csd_table[~(csd_table[cols_charge_states] == 0).all(axis=1)]
 
         # drop rows with ambiguous sequences ";" in seq. column
-        #csd_table = csd_table[~csd_table['modified_sequence'].str.contains(';')]
+        csd_table = csd_table[~csd_table['modified_sequence'].str.contains(';')]
 
         csd_table = csd_table.reindex(columns=sorted(csd_table.columns))
         csd_table.to_parquet(
             csd_output, index=False
         )  # save the CSD per feature groups - not yet aggregated to peptides & with abs. intensity values
-
-        '''# add metadata and dataset stats if wanted
-        if meta:
-            metadata = pd.read_csv(
-                '/cmnfs/proj/CSD_pred/seitz_datasets/biosaur_MS1_extraction/project_wise_agg/metadata_prepared/combined_metadata_encoded_stats.csv', 
-                index_col=0,
-                converters={
-                    'PTM': literal_eval, 
-                    "actual_PTMs": literal_eval,
-
-                    "experiment_type_vector": literal_eval,
-                    "dummy_experiment_type_vector": literal_eval,
-
-                    "instrument_vector": literal_eval, 
-                    "dummy_instrument_vector": literal_eval,
-
-                    "MQ_version_vector": literal_eval,
-                    "dummy_MQ_version_vector": literal_eval,
-
-                    "PXD_id_vector": literal_eval,
-                    "dummy_PXD_id_vector": literal_eval,
-                }  # parse the content of these columns to lists - otherwise string
-            )
-
-            csd_table = csd_table.merge(
-                metadata,
-                on="PXD_id",
-                how="left",
-            )'''
 
     logging.info(f"CSD processing of all raw files of {msms_file_path} completed")
 
