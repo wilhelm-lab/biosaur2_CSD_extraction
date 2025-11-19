@@ -111,10 +111,10 @@ modification_mapping = {
     "cy": ["UNIMOD:312"],
     "Carbamidomethyl (C)": ["UNIMOD:4"],
     "Carbamidomethyl": ["UNIMOD:4"],
-    "di": ["UNIMOD:425", # dioxidation
-           "UNIMOD:36"], # dimethylation -> also add dimethylation of Proline?
     "de": ["UNIMOD:7"],
     "Deamidation (NQ)": ["UNIMOD:7"],
+    "di": ["UNIMOD:425", # dioxidation
+           "UNIMOD:36"], # dimethylation -> also add dimethylation of Proline?
     "ga": ["UNIMOD:1412"], # mass of galactose = glucose, no entry in UNIMOD -> only decide on raw file name?
     "gl": ["UNIMOD:27", "UNIMOD:28", "UNIMOD:359", # pyro-Glu
            "UNIMOD:121", "UNIMOD:535"], # ubiquitin/GlyGly -> also add heavy GlyGly in SILAC?
@@ -129,6 +129,67 @@ modification_mapping = {
 # square_bracket_modification_mapping = { f'[{k}]' : f'[{v}]' for k, v in modification_mapping_pre.items()}
 # modification_mapping = round_bracket_modification_mapping | square_bracket_modification_mapping
 
+# initialize other masses
+PARTICLE_MASSES = {"PROTON": 1.007276467, "ELECTRON": 0.00054858}
+
+# masses of different atoms
+ATOM_MASSES = {
+    "H": 1.007825035,
+    "C": 12.0,
+    "O": 15.9949146,
+    "N": 14.003074,
+}
+
+MASSES = {**PARTICLE_MASSES, **ATOM_MASSES}
+MASSES["N_TERMINUS"] = MASSES["H"]
+MASSES["C_TERMINUS"] = MASSES["H"] + MASSES["O"]
+
+AA_MASSES = {
+    "A": 71.037114,
+    "R": 156.101111,
+    "N": 114.042927,
+    "D": 115.026943,
+    "C": 103.009185,
+    "E": 129.042593,
+    "Q": 128.058578,
+    "G": 57.021464,
+    "H": 137.058912,
+    "I": 113.084064,
+    "L": 113.084064,
+    "K": 128.094963,
+    "M": 131.040485,
+    "F": 147.068414,
+    "P": 97.052764,
+    "S": 87.032028,
+    "T": 101.047679,
+    "U": 150.95363,
+    "W": 186.079313,
+    "Y": 163.063329,
+    "V": 99.068414,
+    "[]-": MASSES["N_TERMINUS"],
+    "-[]": MASSES["C_TERMINUS"],
+}
+
+MOD_MASSES = {
+    "[UNIMOD:737]": 229.162932,  # TMT_6
+    "[UNIMOD:1342]": 329.226595,  # other TMT
+    "[]": 0.0,
+    "[UNIMOD:1]": 42.010565,  # Acetylation
+    "[UNIMOD:4]": 57.021464,  # Carbamidomethyl
+    "[UNIMOD:5]": 43.005814,  # Carbamyl
+    "[UNIMOD:7]": 0.984016,  # Deamidation
+    "[UNIMOD:21]": 79.966331,  # Phosphorylation
+    "[UNIMOD:27]": -18.010565,  # Pyro-glu from E
+    "[UNIMOD:28]": -17.026549,  # Pyro-glu from Q
+    "[UNIMOD:34]": 14.01565, # Methylation
+    "[UNIMOD:35]": 15.994915,  # Hydroxylation
+    "[UNIMOD:36]": 28.0313, # Dimethylation
+    "[UNIMOD:43]": 203.079373, # OGlcNAc and OGalNAc
+    "[UNIMOD:121]": 114.042927, # Ubiqutination
+    "[UNIMOD:312]": 119.004099,  # Cysteinylation
+    "[UNIMOD:359]": 13.979265,  # Pyro-glu from P
+    "[UNIMOD:425]": 31.989829,  # dihydroxy
+}
 
 def find_filepaths(
     root_dir: Path, file_end: str, case_insensitive: bool = True
@@ -294,69 +355,6 @@ def compute_monoisotopic_mass(modified_sequence: str):
     ## Output:
     Monoisotopic mass of the modified sequence.
     """
-    # initialize other masses
-    PARTICLE_MASSES = {"PROTON": 1.007276467, "ELECTRON": 0.00054858}
-
-    # masses of different atoms
-    ATOM_MASSES = {
-        "H": 1.007825035,
-        "C": 12.0,
-        "O": 15.9949146,
-        "N": 14.003074,
-    }
-
-    MASSES = {**PARTICLE_MASSES, **ATOM_MASSES}
-    MASSES["N_TERMINUS"] = MASSES["H"]
-    MASSES["C_TERMINUS"] = MASSES["H"] + MASSES["O"]
-
-    AA_MASSES = {
-        "A": 71.037114,
-        "R": 156.101111,
-        "N": 114.042927,
-        "D": 115.026943,
-        "C": 103.009185,
-        "E": 129.042593,
-        "Q": 128.058578,
-        "G": 57.021464,
-        "H": 137.058912,
-        "I": 113.084064,
-        "L": 113.084064,
-        "K": 128.094963,
-        "M": 131.040485,
-        "F": 147.068414,
-        "P": 97.052764,
-        "S": 87.032028,
-        "T": 101.047679,
-        "U": 150.95363,
-        "W": 186.079313,
-        "Y": 163.063329,
-        "V": 99.068414,
-        "[]-": MASSES["N_TERMINUS"],
-        "-[]": MASSES["C_TERMINUS"],
-    }
-
-    MOD_MASSES = {
-        "[UNIMOD:737]": 229.162932,  # TMT_6
-        "[UNIMOD:1342]": 329.226595,  # other TMT
-        "[]": 0.0,
-        "[UNIMOD:1]": 42.010565,  # Acetylation
-        "[UNIMOD:4]": 57.021464,  # Carbamidomethyl
-        "[UNIMOD:5]": 43.005814,  # Carbamyl
-        "[UNIMOD:7]": 0.984016,  # Deamidation
-        "[UNIMOD:21]": 79.966331,  # Phosphorylation
-        "[UNIMOD:27]": -18.010565,  # Pyro-glu from E
-        "[UNIMOD:28]": -17.026549,  # Pyro-glu from Q
-        "[UNIMOD:35]": 15.994915,  # Hydroxylation
-        "[UNIMOD:36]": 28.0313, # Dimethylation
-        "[UNIMOD:121]": 114.042927, # Ubiqutination
-        "[UNIMOD:312]": 119.004099,  # Cysteinylation
-        "[UNIMOD:329]": 18.037835, # Monomethylation
-        "[UNIMOD:359]": 13.979265,  # Pyro-glu from P
-        "[UNIMOD:425]": 31.989829,  # dihydroxy
-        #"[UNIMOD:535]": 383.228103, # Ubiqutination??
-        "[UNIMOD:1412]": 283.036187, #OGlcNAc = OGalNAc
-    }
-
     total_mass = 0.0
     pattern = re.compile(r"(\[UNIMOD:\d+\]|\[\]-|-\[]|[A-Z])")
     parts = pattern.findall(modified_sequence)
@@ -368,10 +366,8 @@ def compute_monoisotopic_mass(modified_sequence: str):
             total_mass += MOD_MASSES[part]
     # add mass of C-terminus again if modification there
     # TODO change if C-terminal modifications will be present at some point
-    if re.search('-\[UNIMOD:\d{1,4}\]$', modified_sequence) is not None:
+    if re.search(r'-\[UNIMOD:\d{1,4}\]$', modified_sequence) is not None:
         total_mass += MASSES["C_TERMINUS"]
-    if re.search('^\[UNIMOD:\d{1,4}\]-', modified_sequence) is not None:
-        total_mass += MASSES["N_TERMINUS"]
 
     return total_mass
 
@@ -437,16 +433,21 @@ def parse_modifications(psm_frame: pd.DataFrame) -> dict:
         "UNIMOD:1412": False, # mass of galactose = glucose, no entry in UNIMOD -> only decide on raw file name?
     }
 
+    # TODO check that fixed modifications not parsed
     parsed_seqs = {}
     for index, seq in enumerate(psm_frame['proforma']):
-        if re.search('\[\w+\]', seq) is not None:
+        if re.search(r'\[\w+\]', seq) is not None:
             # add empty brackets at start and end of sequences for correct mass calculation
             if not seq.startswith('['):
                 seq = f'[]-{seq}'
             if not seq.endswith(']'):
                 seq = f'{seq}-[]'
+            # check if same sequence and mass already parsed
+            if seq in parsed_seqs.keys() and str(psm_frame.loc[index, 'precursor_mz']) in parsed_seqs[seq].keys():
+                continue
+
             # which modifications in UNIMOD possible with present MQ annotations
-            mods_present = re.finditer('\[\w+\]', seq)
+            mods_present = re.finditer(r'\[\w+\]', seq)
             mods = {}
             for mod in mods_present:
                 mods[mod.span()[0]] = mod
@@ -462,7 +463,7 @@ def parse_modifications(psm_frame: pd.DataFrame) -> dict:
                     for unimod in poss_unimods[start_pos]:
                         if modifications_n_term[unimod]:
                             new_seqs.append(poss_seqs[0].replace(mods[start_pos].group()[1:-1], unimod, 1))
-                        seq_split = re.split('\[\w+\]-', poss_seqs[0])
+                        seq_split = re.split(r'\[\w+\]-', poss_seqs[0])
                         new_seqs.append(f'[]-{seq_split[1][0]}[{unimod}]{seq_split[1][1:]}')
                 # generate a new sequence for each UNIMOD modification possible at one position
                 for old_seq in poss_seqs:
@@ -470,19 +471,23 @@ def parse_modifications(psm_frame: pd.DataFrame) -> dict:
                         new_seqs.append(old_seq.replace(mods[start_pos].group()[1:-1], unimod, 1))
                 poss_seqs = new_seqs
             matches = []
-            measured_mass = psm_frame.loc[index, 'precursor_mz'] * psm_frame.loc[index, 'charge'] - psm_frame.loc[index, 'charge'] * 1.007276467
+            measured_mass = psm_frame.loc[index, 'precursor_mz'] * psm_frame.loc[index, 'charge'] - psm_frame.loc[index, 'charge'] * ATOM_MASSES['H']
             # check which monoisotopic masses of possible parsed sequences match with the mass of the sequence
+            masses = []
             for poss_seq in poss_seqs:
-                theoretical_mass = compute_monoisotopic_mass(poss_seq)
-                # fixed modifications not already present -> TODO add before?? possible?? also other fixed modifications possible
-                if measured_mass - theoretical_mass > 50:
-                    theoretical_mass += 57.021464 * seq.count('C')
+                theoretical_mass = compute_monoisotopic_mass(poss_seq) # TODO check if works with fixed modifications
                 # check if mass of parsed sequence equal to measured mass of precursor
+                masses.append(theoretical_mass)
                 if theoretical_mass - 1.0 <= measured_mass and theoretical_mass + 1.0 >= measured_mass:
                     matches.append(poss_seq)
+                    #logging.info(f'Match: {seq} ({measured_mass}) + {poss_seq} ({theoretical_mass})')
+            matches = list(set(matches))
             if len(matches) == 0:
-                logging.info(f'{seq} had no matches despite following possible sequences: {poss_seqs}')
-            parsed_seqs[seq] = matches
+                logging.info(f'{seq} ({measured_mass}) had no matches: {poss_seqs} ({masses}).')
+            if seq in parsed_seqs.keys():
+                parsed_seqs[seq][str(psm_frame.loc[index, 'precursor_mz'])] = matches
+            else:
+                parsed_seqs[seq] = {str(psm_frame.loc[index, 'precursor_mz']): matches}
     return parsed_seqs
 
 
@@ -503,7 +508,7 @@ def read_MQ(
         psms = read_file(
             str(msms_file)
         )  # this returns a PSMList object (a list of PSM obj., each w/ extracted info from MQ file); expects filepath as string
-    except UnicodeDecodeError:#TODO which exception:
+    except UnicodeDecodeError:
         logging.info(f'Could not read {msms_file}.')
         return None
 
@@ -515,6 +520,57 @@ def read_MQ(
     #logger.info(psm_frame, extra={"header": f"psm_frame (parsed MQ output), shape={psm_frame.shape}"})
 
 
+    #  fixed modifications specific per rawfile, parsed from summary.txt
+    fixed_mod_tuples = [
+        (modification_mapping[p], [p.split()[-1].strip("()")]) for p in fixed_mods
+    ]
+
+    # TODO might want to handle TMT later (?)
+    # check if CAM is present in dataset and only then add to fixed modifications
+    seq_w_cys = None
+    for psm in psms:
+        if 'C' in psm.peptidoform.sequence and 'di' not in psm.peptidoform.modified_sequence and 'gl' not in psm.peptidoform.modified_sequence:
+            seq_w_cys = psm
+            break
+    if seq_w_cys is None:
+        raise ValueError('No suitable sequence found that can be used to calculate if CAM is present in the dataset.')
+    
+    number_cys = seq_w_cys.peptidoform.sequence.count('C')
+    modified_sequence = seq_w_cys.peptidoform.modified_sequence
+    modified_sequence = f'[]-{modified_sequence}' if not modified_sequence.startswith('[') else modified_sequence
+    modified_sequence = f'{modified_sequence}-[]' if not modified_sequence.endswith(']') else modified_sequence
+    sequence = re.sub(r'\[\w+\]', '[]', modified_sequence)
+    # more difficult to compute mass -> TODO test if correct
+    mono_mass_seq = compute_monoisotopic_mass(sequence) + MOD_MASSES['[UNIMOD:4]'] * number_cys
+    mods_in_seq = re.findall(r'\[\w+\]', modified_sequence)
+    for mod in mods_in_seq:
+        mono_mass_seq += MOD_MASSES[modification_mapping[mod.group()[1:-1]]]
+    mass_seq = seq_w_cys.precursor_mz * seq_w_cys.get_precursor_charge() - seq_w_cys.get_precursor_charge() * ATOM_MASSES["H"]
+
+    if ("UNIMOD:4", ["C"]) not in fixed_mod_tuples and mass_seq >= mono_mass_seq - 1.0 and mass_seq <= mono_mass_seq + 1.0:
+        fixed_mod_tuples.append(("UNIMOD:4", ["C"]))
+        logging.info(f'CAM present: {modified_sequence} {sequence} {mono_mass_seq} {mass_seq}')
+    else:
+        logging.info(f'CAM not present: {modified_sequence} {sequence} {mono_mass_seq} {mass_seq}')
+    
+    # CAM is added per default
+    #if ("UNIMOD:4", ["C"]) not in fixed_mod_tuples:
+        #fixed_mod_tuples.append(("UNIMOD:4", ["C"]))
+
+    # this combo of 2 commands adds so-far-missing annotations for fixed mods --> changed to Unimod
+    psms.add_fixed_modifications(fixed_mod_tuples)
+    psms.apply_fixed_modifications()
+    #logging.info(psms)
+
+    logging.info("Converting to DataFrame.")
+    psm_frame = pd.DataFrame(
+        [mq_to_dict(psm) for psm in psms]
+    )  # tried psm_frame = psms.to_dataframe()  but it returns strange output
+    # psm_frame['nr_phospho'] = psm_frame['proforma'].str.count('\[Phosphorylation\]')
+    # psm_frame['nr_sites'] = psm_frame['sequence'].str.count('[STY]')
+    # psm_frame['nr_located_sites'] = psm_frame['phospho_prob'].str.findall('\(([0-9\.]+)\)').apply(lambda l: np.sum([float(x) >= min_loc_prob for x in l])).astype(int) #parsing located sites
+    
+
     # transform variable modifications to UNIMOD notation
     # for (mq_mod, unimod) in modification_mapping.items():
     #     psm_frame['proforma'] = psm_frame['proforma'].apply(lambda s: s.replace(mq_mod, unimod))
@@ -524,51 +580,17 @@ def read_MQ(
     #)  # based on a dict (modification_mapping), renames mods in every PSM of the psms dict
     parsed_seqs = parse_modifications(psm_frame) # parse modifications to UNIMOD
     # add first match to psm_frame -> TODO duplicate entry if multiple??
-    psm_seqs = [parsed_seqs[seq][0] if seq in parsed_seqs.keys() else seq for seq in psm_frame['proforma']]
+    # TODO as now dict of dicts to also include m/z dimension
+    logging.info('Finished parsing.')
+    logging.info(parsed_seqs[list(parsed_seqs.keys())[0]])
+    psm_seqs = [parsed_seqs[seq][str(mz)][0] if seq in parsed_seqs.keys() and str(mz) in parsed_seqs[seq].keys() else seq
+                for seq, mz in zip(psm_frame['proforma'], psm_frame['precursor_mz'])]
+    #psm_seqs = [parsed_seqs[seq][0] if seq in parsed_seqs.keys() else seq for seq in psm_frame['proforma']]
     psm_frame['proforma'] = psm_seqs
-    logging.info(psm_frame.loc[0, 'proforma'])
 
-
-    #  fixed modifications specific per rawfile, parsed from summary.txt
-    fixed_mod_tuples = [
-        (modification_mapping[p], [p.split()[-1].strip("()")]) for p in fixed_mods
-    ]
-    # TODO might want to handle TMT later (?)
-    # check if CAM is present in dataset and only then add to fixed modifications
-    seq_w_cys = None
-    for psm in psms:
-        if 'C' in psm.peptidoform.sequence:
-            seq_w_cys = psm
-            break
-    
-    number_cys = seq_w_cys.peptidoform.sequence.count('C')
-    modified_sequence = seq_w_cys.peptidoform.modified_sequence
-    modified_sequence = f'[]-{modified_sequence}' if not modified_sequence.startswith('[') else modified_sequence
-    modified_sequence = f'{modified_sequence}-[]' if not modified_sequence.endswith('[') else modified_sequence
-    mono_mass_seq = compute_monoisotopic_mass(modified_sequence) + 57.021464 * number_cys
-    mass_seq = seq_w_cys.precursor_mz * seq_w_cys.get_precursor_charge() - seq_w_cys.get_precursor_charge() * 1.007276467
-
-    if ("UNIMOD:4", ["C"]) not in fixed_mod_tuples and mass_seq >= mono_mass_seq - 1.0 and mass_seq <= mono_mass_seq + 1.0:
-        fixed_mod_tuples.append(("UNIMOD:4", ["C"]))
-    
-    # CAM is added per default
-    #if ("UNIMOD:4", ["C"]) not in fixed_mod_tuples:
-        #fixed_mod_tuples.append(("UNIMOD:4", ["C"]))
-
-    # this combo of 2 commands adds so-far-missing annotations for fixed mods --> changed to Unimod
-    psms.add_fixed_modifications(fixed_mod_tuples)
-    psms.apply_fixed_modifications()
-
-    logging.info("Converting to DataFrame.")
-    psm_frame = pd.DataFrame(
-        [mq_to_dict(psm) for psm in psms]
-    )  # tried psm_frame = psms.to_dataframe()  but it returns strange output
-    # psm_frame['nr_phospho'] = psm_frame['proforma'].str.count('\[Phosphorylation\]')
-    # psm_frame['nr_sites'] = psm_frame['sequence'].str.count('[STY]')
-    # psm_frame['nr_located_sites'] = psm_frame['phospho_prob'].str.findall('\(([0-9\.]+)\)').apply(lambda l: np.sum([float(x) >= min_loc_prob for x in l])).astype(int) #parsing located sites
     psm_frame["proforma"] = psm_frame["proforma"].str.replace(
         "-[", "[", regex=False
-    )  # converting c-term modifications to modifications of the last AA
+    )  # converting c-term modifications to modifications of the last AA # TODO right with methylation and oxidation as C-terminal modifications??
     # add unmodified C- and N-termini
     psm_frame["proforma"] = psm_frame["proforma"].apply(
         lambda s: s + "-[]" if not s.endswith("-[]") else s
@@ -580,7 +602,7 @@ def read_MQ(
         compute_monoisotopic_mass
     )  # done here w/ Method by Noah, cause value of psm_utils didn't cover mods in same way (?)
 
-    # logger.info(psm_frame, extra={"header": f"psm_frame (parsed MQ output), shape={psm_frame.shape}"})
+    logger.info(psm_frame, extra={"header": f"psm_frame (parsed MQ output), shape={psm_frame.shape}"})
     logging.info(f"Read {psm_frame.shape[0]} PSMs")
 
     # correcting masses to match non calibrated features
