@@ -110,6 +110,7 @@ modification_mapping = {
     "ca": ["UNIMOD:4"],
     "cam": ["UNIMOD:4"],
     "ci": ["UNIMOD:7"],
+    "cr": ["UNIMOD:1363"], # Crotonylation
     "cy": ["UNIMOD:312"],
     "Carbamidomethyl (C)": ["UNIMOD:4"],
     "Carbamidomethyl": ["UNIMOD:4"],
@@ -201,6 +202,7 @@ MOD_MASSES = {
     "[UNIMOD:312]": 119.004099,  # Cysteinylation
     "[UNIMOD:359]": 13.979265,  # Pyro-glu from P
     "[UNIMOD:425]": 31.989829,  # dihydroxy
+    "[UNIMOD:1363]": 68.026215 # Crotonylation
 }
 
 def find_filepaths(
@@ -432,14 +434,20 @@ def mq_to_dict(p: PSM) -> dict:
         "modifications": p.metadata['Modifications'],
     }
 
-def pick_unimod_for_ambiguous(start_pos: int, mods: dict, mod: str) -> dict:
+def pick_unimod_for_ambiguous(start_pos: int, mods: dict, mod: str) -> list:
     """
-
+    This method returns the UNIMOD ID(s) of the modifications that can be present at the amino acid.
+    For annotations in the MaxQuant output that are used multiple times for different modifications,
+    the information given in the 'Modifications' column of the msms.txt file are used to identify which modification is present.
 
     :param start_pos: The index of the '[' in the modified sequence.
-    :param mods: A dictionary that takes the start position of a modification as key and the value is the corresponding Match object of the modification annotation in the sequence.
+    :param mods: A dictionary that takes the start position of a modification as key and the value is the 
+        corresponding Match object of the modification annotation in the sequence.
     :param mod: The MaxQuant modification annotation in the 'Modifications' column of the msms.txt file.
     :param previous_aa: The amino acid that is modified.
+    :raise ValueError: If not the known modifications are annotated in the 'Modifications' column for ambiguous annotations in the sequence.
+
+    :return: A list of possible UNIMOD IDs that could be present at the amino acid at certain start_pos.
     """
     mq_mod = mods[start_pos].group()[1:-1] # MaxQuant annotation of modification
     match mq_mod:
@@ -469,6 +477,15 @@ def pick_unimod_for_ambiguous(start_pos: int, mods: dict, mod: str) -> dict:
 
 
 def parse_modifications(psm_frame: pd.DataFrame) -> dict:
+    """
+    The MaxQuant annotated modifications in the precursor sequences are parsed to UNIMOD annotation. Therefore, the mass of
+    the precursor is considered to correctly annotated modifications that are ambiguously annotated in MAxQuant.
+
+    :param psm_frame: A DataFrame that was generated from a PSMList using the mq_to_dict method.
+    
+    :return: A dict using the sequence before parsing as key and a dict as value. The inner dict uses the m/z of the 
+            precursor as key in case multiple charge states were measured and a list of the parsed possible sequence as value.
+    """
     parsed_seqs = {}
     for index, orig_seq in enumerate(psm_frame['proforma']):
         seq = deepcopy(orig_seq)
@@ -489,7 +506,6 @@ def parse_modifications(psm_frame: pd.DataFrame) -> dict:
                     # check if annotation for N-term or if first amino acid is modified
                     mods_annotated_split = mods_annotated.split(',')
                     nterm_mod = [mod for mod in mods_annotated_split if 'Nterm' in mod or 'N-term' in mod or 'Glu->pyro-Glu' in mod or 'Gln->pyro-Glu' in mod]
-                            # TODO check if other N-term annotations
                     mods_annotated = ','.join([mod for mod in mods_annotated_split if mod == nterm_mod[0]]) # directly remove N-term annotation
                     # if N-terminal modification present
                     if len(nterm_mod) > 0:
@@ -524,7 +540,7 @@ def parse_modifications(psm_frame: pd.DataFrame) -> dict:
                 theoretical_mass = compute_monoisotopic_mass(poss_seq)
                 # check if mass of parsed sequence equal to measured mass of precursor
                 #logging.info(f'{poss_seq} has the following mass: {theoretical_mass}. The difference to the original sequence is {abs(measured_mass - theoretical_mass)}')
-                if theoretical_mass - 1.0 <= measured_mass and theoretical_mass + 1.0 >= measured_mass:
+                if theoretical_mass - 0.5 <= measured_mass and theoretical_mass + 0.5 >= measured_mass:
                     matches.append(poss_seq)
             if len(matches) == 0:
                 logging.info(f'{seq} ({measured_mass}) had no matches despite following possible sequences: {poss_seqs}')
@@ -547,6 +563,9 @@ def read_MQ(
     # returns Andromeda score-filtered table, decoys removed
 
     logging.info(f"Reading PSMs from {msms_file}.")
+
+    raw_file = str(msms_file).split('/')[6]
+
     # from compomics psm_utils repo
     try:
         psms = read_file(
@@ -557,11 +576,11 @@ def read_MQ(
         return None
 
     # for logging purposes
-    logging.info("creating psms worked.")
+    logging.info(f"{raw_file}: creating psms worked.")
     psm_frame = pd.DataFrame(
         [mq_to_dict(psm) for psm in psms]
     )
-    #logger.info(psm_frame, extra={"header": f"psm_frame (parsed MQ output), shape={psm_frame.shape}"})
+    logger.info(psm_frame, extra={"header": f"psm_frame (parsed MQ output), shape={psm_frame.shape}"})
 
     #  fixed modifications specific per rawfile, parsed from summary.txt
     fixed_mod_tuples = [
@@ -571,53 +590,57 @@ def read_MQ(
     # TODO might want to handle TMT later (?)
     # check if CAM is present in dataset and only then add to fixed modifications
     # search for sequence containing C
-    seq_w_cys = None
-    for psm in psms:
-        if 'C' in psm.peptidoform.sequence:
-            seq_w_cys = psm
-            break
-    
-    if seq_w_cys is not None: 
-        number_cys = seq_w_cys.peptidoform.sequence.count('C')
-        # add fixed modifications to sequence
-        seq_w_cys_list = PSMList(psm_list=[seq_w_cys])
-        seq_w_cys_list.add_fixed_modifications(fixed_mod_tuples)
-        seq_w_cys_list.apply_fixed_modifications()
-        seq_w_cys = seq_w_cys_list[0]
-
-        modified_sequence = seq_w_cys.peptidoform.modified_sequence
-        modified_sequence = f'[]-{modified_sequence}' if not modified_sequence.startswith('[') else modified_sequence
-        modified_sequence = f'{modified_sequence}-[]' if not modified_sequence.endswith(']') else modified_sequence
-        sequence = re.sub(r'\[\w+\]', '[]', modified_sequence)
-        # compute theoretical monoisotopic mass of sequence when CAM present
-        theoretical_mass = compute_monoisotopic_mass(sequence) + MOD_MASSES['[UNIMOD:4]'] * number_cys
-        # add mass of modifications
-        for mod in re.finditer(r'\[\w+\]', modified_sequence):
-            if mod.group()[1:-1] in ['di', 'gl']:
-                unimod_id = pick_unimod_for_ambiguous(mod.span()[0], {mod.span()[0]: mod}, seq_w_cys.metadata['Modifications'])
-                theoretical_mass += MOD_MASSES[f'[{unimod_id[0]}]']
-            else:
-                theoretical_mass += MOD_MASSES[f'[{modification_mapping[mod.group()[1:-1]][0]}]']
-        # measured_mass of sequence
-        measured_mass = seq_w_cys.precursor_mz * seq_w_cys.get_precursor_charge() - seq_w_cys.get_precursor_charge() * ATOM_MASSES["H"]
-
-        if ("UNIMOD:4", ["C"]) not in fixed_mod_tuples and measured_mass >= theoretical_mass - 1.0 and measured_mass <= theoretical_mass + 1.0:
-            fixed_mod_tuples.append(("UNIMOD:4", ["C"]))
-            logging.info(f'CAM present')
-        else:
-            logging.info(f'CAM not present')
+    print(fixed_mod_tuples)
+    if (["UNIMOD:4"], ["C"]) not in fixed_mod_tuples and ("UNIMOD:4", ["C"]) not in fixed_mod_tuples:
+        seq_w_cys = None
+        for psm in psms:
+            if 'C' in psm.peptidoform.sequence:
+                seq_w_cys = psm
+                break
         
-        # CAM is added per default
-        #if ("UNIMOD:4", ["C"]) not in fixed_mod_tuples:
-            #fixed_mod_tuples.append(("UNIMOD:4", ["C"]))
+        if seq_w_cys is not None: 
+            number_cys = seq_w_cys.peptidoform.sequence.count('C')
+            # add fixed modifications to sequence
+            seq_w_cys_list = PSMList(psm_list=[seq_w_cys])
+            seq_w_cys_list.add_fixed_modifications(fixed_mod_tuples)
+            seq_w_cys_list.apply_fixed_modifications()
+            seq_w_cys = seq_w_cys_list[0]
 
-        # this combo of 2 commands adds so-far-missing annotations for fixed mods --> changed to Unimod
-        psms.add_fixed_modifications(fixed_mod_tuples)
-        psms.apply_fixed_modifications()
+            modified_sequence = seq_w_cys.peptidoform.modified_sequence
+            modified_sequence = f'[]-{modified_sequence}' if not modified_sequence.startswith('[') else modified_sequence
+            modified_sequence = f'{modified_sequence}-[]' if not modified_sequence.endswith(']') else modified_sequence
+            sequence = re.sub(r'\[\w+\]', '[]', modified_sequence)
+            # compute theoretical monoisotopic mass of sequence when CAM present
+            logging.info(sequence)
+            theoretical_mass = compute_monoisotopic_mass(sequence) + MOD_MASSES['[UNIMOD:4]'] * number_cys
+            # add mass of modifications
+            for mod in re.finditer(r'\[\w+\]', modified_sequence):
+                if mod.group()[1:-1] in ['di', 'gl']:
+                    unimod_id = pick_unimod_for_ambiguous(mod.span()[0], {mod.span()[0]: mod}, seq_w_cys.metadata['Modifications'])
+                    theoretical_mass += MOD_MASSES[f'[{unimod_id[0]}]']
+                else:
+                    theoretical_mass += MOD_MASSES[f'[{modification_mapping[mod.group()[1:-1]][0]}]']
+            # measured_mass of sequence
+            measured_mass = seq_w_cys.precursor_mz * seq_w_cys.get_precursor_charge() - seq_w_cys.get_precursor_charge() * ATOM_MASSES["H"]
+
+            if ("UNIMOD:4", ["C"]) not in fixed_mod_tuples and measured_mass >= theoretical_mass - 1.0 and measured_mass <= theoretical_mass + 1.0:
+                fixed_mod_tuples.append(("UNIMOD:4", ["C"]))
+                logging.info(f'{raw_file}: CAM present')
+            else:
+                logging.info(f'{raw_file}: CAM not present')
+            
+            # CAM is added per default
+            #if ("UNIMOD:4", ["C"]) not in fixed_mod_tuples:
+                #fixed_mod_tuples.append(("UNIMOD:4", ["C"]))
+        else:
+            logging.info(f'{raw_file}: No cysteine present that could be modified.')
     else:
-        logging.info('No cysteine present that could be modified.')
+        logging.info('CAM present in fixed modifications.')
+    # this combo of 2 commands adds so-far-missing annotations for fixed mods --> changed to Unimod
+    psms.add_fixed_modifications(fixed_mod_tuples)
+    psms.apply_fixed_modifications()
 
-    logging.info("Converting to DataFrame.")
+    logging.info(f"{raw_file}: Converting to DataFrame.")
     psm_frame = pd.DataFrame(
         [mq_to_dict(psm) for psm in psms]
     )  # tried psm_frame = psms.to_dataframe()  but it returns strange output
@@ -634,16 +657,17 @@ def read_MQ(
         #modification_mapping
     #)  # based on a dict (modification_mapping), renames mods in every PSM of the psms dict
     parsed_seqs = parse_modifications(psm_frame) # parse modifications to UNIMOD
-    logging.info('Finished parsing.')
-    # add first parsed match to psm_frame -> TODO duplicate entry if multiple??
+    logging.info(f'{raw_file}: Finished parsing.')
+    # add first parsed match to psm_frame -> TODO what if multiple solutions stored? -> duplicate entry if multiple??
     psm_seqs = [parsed_seqs[seq][str(mz)][0] if seq in parsed_seqs.keys() and str(mz) in parsed_seqs[seq].keys() else seq
-                for seq, mz in zip(psm_frame['proforma'], psm_frame['precursor_mz'])] # TODO what if multiple solutions stored in parsed_seqs
+                for seq, mz in zip(psm_frame['proforma'], psm_frame['precursor_mz'])]
+    logging.info(f'{raw_file}: {set([len(seqs[mass]) for seqs in parsed_seqs.values() for mass in seqs.keys()])}')
     psm_seqs = [seq[:-3] if seq.endswith('-[]') else seq for seq in psm_seqs]
     psm_frame['proforma'] = psm_seqs
     
     psm_frame["proforma"] = psm_frame["proforma"].str.replace(
         "-[", "[", regex=False
-    )  # converting c-term modifications to modifications of the last AA # TODO right with methylation and oxidation as C-terminal modifications??
+    )  # converting c-term modifications to modifications of the last AA # TODO correct with methylation and oxidation as C-terminal modifications??
     # add unmodified C- and N-termini
     psm_frame["proforma"] = psm_frame["proforma"].apply(
         lambda s: s + "-[]" if not s.endswith("-[]") else s
@@ -655,8 +679,8 @@ def read_MQ(
         compute_monoisotopic_mass
     )  # done here w/ Method by Noah, cause value of psm_utils didn't cover mods in same way (?)
 
-    logger.info(psm_frame, extra={"header": f"psm_frame (parsed MQ output), shape={psm_frame.shape}"})
-    logging.info(f"Read {psm_frame.shape[0]} PSMs")
+    #logger.info(psm_frame[:5], extra={"header": f"{raw_file}: psm_frame (parsed MQ output), shape={psm_frame.shape}"})
+    #logging.info(f"Read {psm_frame.shape[0]} PSMs")
 
     # correcting masses to match non calibrated features
     evidence = pd.read_csv(
@@ -686,7 +710,7 @@ def read_MQ(
         ~psm_frame["decoy"],  # filter for andromeda score >= 70 & not being a decoy
     )
 
-    logging.info(f"{hq.sum()} PSMs pass the quality filter")
+    logging.info(f"{raw_file}: {hq.sum()} of {psm_frame.shape[0]} PSMs pass the quality filter")
 
     return psm_frame[hq].copy()
 
@@ -1270,13 +1294,22 @@ def aggregate_csd(g):
 
     return result
 
+def select_best_row(group):
+    if len(group) == 1:
+        return group
+    max_cs = group["number_diff_cs"].max()
+    best_group = group[group["number_diff_cs"] == max_cs]
+    if len(best_group) == 1:
+        return best_group
+    return best_group.loc[[best_group["min_andromeda_score"].idxmax()]]
+
 
 def extract_csd_of_1mq_file_per_raw(msms_file_path: Path):
     # modified from Gorshkov et al., 2024 extract_CSD_phospho.py main()
 
     # extract fixed modifications from summary.txt --> assumption: all raw files of a search share the same fixed mods
     # TODO later: might want to differentiate raw files, look at commit 7bc647c90ce088ef38a5cecbd5f95a5585e9c222 (but needs some more work)
-    logging.info(f'{msms_file_path.parent}/summary.txt')
+    #logging.info(f'{msms_file_path.parent}/summary.txt')
     summary = pd.read_csv(msms_file_path.parent / "summary.txt", sep="\t")
     fixed_mod_cols = [
         col
@@ -1336,7 +1369,7 @@ def extract_csd_of_1mq_file_per_raw(msms_file_path: Path):
         logging.info(f"Read {features.shape[0]} features")
         # logger.info(features, extra={"header": f"biosaur2 features table for raw file {rf_name}, shape={features.shape}"})
 
-        logging.info(f"Mapping {psms.shape[0]} MQ-PSMs to biosaur2 features")
+        logging.info(f"Mapping {psms.shape[0]} MQ-PSMs to {features.shape[0]} biosaur2 features")
         features.insert(
             0, "feature_id", range(1, 1 + len(features))
         )  # unique identifier for each biosaur2 feature (added by Ayla)
@@ -1484,6 +1517,14 @@ def extract_csd_of_1mq_file_per_raw(msms_file_path: Path):
         csd_table = csd_table[~csd_table['modified_sequence'].str.contains(';')]
 
         csd_table = csd_table.reindex(columns=sorted(csd_table.columns))
+
+        # if wanted: combine csd feature groups so that each peptide sequence only once per raw file
+        #if combine_csd_fg:
+            # create CSD columns
+            #csd_table = create_csd_vector_columns(csd_table)
+            # select best row
+            #csd_table = csd_table.groupby("modified_sequence", group_keys=False).apply(select_best_row)
+        
         csd_table.to_parquet(
             csd_output, index=False
         )  # save the CSD per feature groups - not yet aggregated to peptides & with abs. intensity values
@@ -1503,6 +1544,7 @@ def runner(args: argparse.Namespace):
     global overwrite
     global min_charge
     global max_charge
+    #global combine_csd_fg
 
     root_dir = Path(args.root)
     run_trfp = args.run_trfp
@@ -1512,6 +1554,7 @@ def runner(args: argparse.Namespace):
     # minprob = args.minprob
     min_charge = args.min_charge
     max_charge = args.max_charge
+    #combine_csd_fg = args.combine_csd_fg
 
     # optionally run ThermoRawFileParser
     # ----------------------------------
@@ -1623,6 +1666,12 @@ if __name__ == "__main__":
         help="flag to run TRFP a second time, this time in xic mode, based on the biosaur2 features to extract more XICs from raw data - contains no QC criteria!",
         action="store_true",  # stores the value True to the variable run_trfp_xic if -x is an CL argument
     )
+    #parser.add_argument(
+        #"-c",
+        #"--combine_csd_fg",
+        #help="flag to directly select one one measurement per sequence for each raw file",
+        #action="store-true",  # stores the value True to the variable run_trfp_xic if -c is an CL argument
+    #)
 
     # for ORIGIN, modifications are not relevant atm --> no support integrated rn
     # parser.add_argument('-p', '--minprob',
