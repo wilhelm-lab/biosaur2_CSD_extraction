@@ -458,8 +458,8 @@ def pick_unimod_for_ambiguous(start_pos: int, mods: dict, mod: str) -> list:
             elif 'Dioxidation' in mod: # TODO which annotation??? did not find??
                 return modification_mapping['Dioxidation']
             else:
-                raise ValueError(f'Modification with MaxQuant abbreviation {mods[start_pos]} cannot be processed. Dioxidation??')
-        case 'gl': # TODO check that not mulitple of those in one sequence
+                raise ValueError(f'Modification with MaxQuant abbreviation {mods[start_pos]} cannot be parsed from {mod}. Dioxidation??')
+        case 'gl':
             if 'GlcNAc' in mod:
                 return modification_mapping['GlcNAc']
             elif 'Gln->pyro-Glu' in mod:
@@ -471,7 +471,7 @@ def pick_unimod_for_ambiguous(start_pos: int, mods: dict, mod: str) -> list:
             elif 'GlyGly' in mod:
                 return modification_mapping['GlyGly']
             else:
-                raise ValueError(f'Modification with MaxQuant abbreviation {mods[start_pos]} cannot be processed.')
+                raise ValueError(f'Modification with MaxQuant abbreviation {mods[start_pos]} cannot be parsed from {mod}.')
         case _:
             return modification_mapping[mq_mod]
 
@@ -489,16 +489,18 @@ def parse_modifications(psm_frame: pd.DataFrame) -> dict:
     parsed_seqs = {}
     for index, orig_seq in enumerate(psm_frame['proforma']):
         seq = deepcopy(orig_seq)
-        if re.search(r'\[\w+\]', seq) is not None:
+        if re.search(r'\[[^\d\]]*\]', seq) is not None:
             # add empty brackets at start and end of sequences for correct mass calculation
             if not seq.startswith('['):
                 seq = f'[]-{seq}'
-            if not seq.endswith('-[]') and not seq.endswith(r'-[\w+]'):
+            if not seq.endswith('-[]') and re.search(r'-\[[^\d\]]*\]', seq) is None:
                 seq = f'{seq}-[]'
+            if (len(re.findall(r'\]-', seq)) + len(re.findall(r'-\[', seq))) != 2:
+                logging.info(seq)
             # which modifications annotaed in sequence and in 'Modifications' column
             mods_annotated = psm_frame.loc[index, 'modifications']
             mods_seq = {}
-            for mod in re.finditer(r'\[\w+\]', seq):
+            for mod in re.finditer(r'\[[^\d\]]+\]', seq):
                 mods_seq[mod.span()[0]] = mod
             poss_unimods = {}
             for start_pos in mods_seq.keys():
@@ -507,7 +509,7 @@ def parse_modifications(psm_frame: pd.DataFrame) -> dict:
                     mods_annotated_split = mods_annotated.split(',')
                     nterm_mod = [mod for mod in mods_annotated_split if 'Nterm' in mod or 'N-term' in mod or 'Glu->pyro-Glu' in mod or 'Gln->pyro-Glu' in mod]
                     mods_annotated = ','.join([mod for mod in mods_annotated_split if mod == nterm_mod[0]]) # directly remove N-term annotation
-                    # if N-terminal modification present
+                    # N-terminal modification present
                     if len(nterm_mod) > 0:
                         poss_unimods[start_pos] = pick_unimod_for_ambiguous(start_pos, mods_seq, nterm_mod[0])
                     else:
@@ -543,7 +545,7 @@ def parse_modifications(psm_frame: pd.DataFrame) -> dict:
                 if theoretical_mass - 0.5 <= measured_mass and theoretical_mass + 0.5 >= measured_mass:
                     matches.append(poss_seq)
             if len(matches) == 0:
-                logging.info(f'{seq} ({measured_mass}) had no matches despite following possible sequences: {poss_seqs}')
+                logging.info(f'{psm_frame.loc[index, 'run']}: {seq} ({measured_mass}) had no matches despite following possible sequences: {poss_seqs}')
             if orig_seq in parsed_seqs.keys():
                 parsed_seqs[orig_seq][str(psm_frame.loc[index, 'precursor_mz'])] = matches
             else:
@@ -580,17 +582,20 @@ def read_MQ(
     psm_frame = pd.DataFrame(
         [mq_to_dict(psm) for psm in psms]
     )
-    logger.info(psm_frame, extra={"header": f"psm_frame (parsed MQ output), shape={psm_frame.shape}"})
+    logger.info(psm_frame, extra={"header": f"psm_frame (parsed MQ output from {raw_file}), shape={psm_frame.shape}"})
 
     #  fixed modifications specific per rawfile, parsed from summary.txt
     fixed_mod_tuples = [
         (modification_mapping[p], [p.split()[-1].strip("()")]) for p in fixed_mods
     ]
+    # in TUM_Cys_CBM files with DDA not annotated that Carboxymethyl as fixed modification
+    if 'TUM_Cys_CBM' in str(msms_file) and (['UNIMOD:6'], ['C']) not in fixed_mod_tuples:
+        fixed_mod_tuples.append((['UNIMOD:6'], ['C']))
+
 
     # TODO might want to handle TMT later (?)
     # check if CAM is present in dataset and only then add to fixed modifications
     # search for sequence containing C
-    print(fixed_mod_tuples)
     if (["UNIMOD:4"], ["C"]) not in fixed_mod_tuples and ("UNIMOD:4", ["C"]) not in fixed_mod_tuples:
         seq_w_cys = None
         for psm in psms:
@@ -601,7 +606,7 @@ def read_MQ(
         if seq_w_cys is not None: 
             number_cys = seq_w_cys.peptidoform.sequence.count('C')
             # add fixed modifications to sequence
-            seq_w_cys_list = PSMList(psm_list=[seq_w_cys])
+            seq_w_cys_list = PSMList(psm_list=[deepcopy(seq_w_cys)])
             seq_w_cys_list.add_fixed_modifications(fixed_mod_tuples)
             seq_w_cys_list.apply_fixed_modifications()
             seq_w_cys = seq_w_cys_list[0]
