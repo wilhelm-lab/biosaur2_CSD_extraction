@@ -119,7 +119,8 @@ modification_mapping = {
     "Deamidation (NQ)": ["UNIMOD:7"],
     "di": ["UNIMOD:425", # dioxidation
            "UNIMOD:36"], # dimethylation -> also add dimethylation of Proline?
-    "Dimethyl": ["UNIMOD:36"], # TODO add annotation for dioxidation
+    "Dimethyl": ["UNIMOD:36"],
+    "Dioxidation": ["UNIMOD:425"],
     "ga": ["UNIMOD:43"], # OGalNAc
     "GalNAc": ["UNIMOD:43"],
     "gl": ["UNIMOD:27", "UNIMOD:28", "UNIMOD:359", # pyro-Glu
@@ -453,22 +454,22 @@ def pick_unimod_for_ambiguous(start_pos: int, mods: dict, mod: str) -> list:
     match mq_mod:
         case 'di':
             # TODO if not only one present??? -> at moment only one of both can be present -> data repo???
-            if 'Dimethyl' in mod:
+            if 'Dimethyl' in mod and 'Dioxidation' not in mod:
                 return modification_mapping['Dimethyl']
-            elif 'Dioxidation' in mod: # TODO which annotation??? did not find??
+            elif 'Dioxidation' in mod and 'Dimethyl' not in mod:
                 return modification_mapping['Dioxidation']
             else:
-                raise ValueError(f'Modification with MaxQuant abbreviation {mods[start_pos]} cannot be parsed from {mod}. Dioxidation??')
+                raise ValueError(f'Modification with MaxQuant abbreviation {mods[start_pos]} cannot be parsed from {mod}.')
         case 'gl':
-            if 'GlcNAc' in mod:
+            if 'GlcNAc' in mod and 'Gln->pyro-Glu' not in mod and 'Glu->pyro-Glu' not in mod and 'Pro->pyro-Glu' not in mod and 'GlyGly' not in mod:
                 return modification_mapping['GlcNAc']
-            elif 'Gln->pyro-Glu' in mod:
+            elif 'Gln->pyro-Glu' in mod and 'GlcNAc' not in mod and 'Glu->pyro-Glu' not in mod and 'Pro->pyro-Glu' not in mod and 'GlyGly' not in mod:
                 return modification_mapping['Gln->pyro-Glu'] # only at N-term
-            elif 'Glu->pyro-Glu' in mod:
+            elif 'Glu->pyro-Glu' in mod and 'Gln->pyro-Glu' not in mod and 'GlcNAc' not in mod and 'Pro->pyro-Glu' not in mod and 'GlyGly' not in mod:
                 return modification_mapping['Glu->pyro-Glu'] # only at N-term
-            elif 'Pro->pyro-Glu' in mod:
+            elif 'Pro->pyro-Glu' in mod and 'Gln->pyro-Glu' not in mod and 'Glu->pyro-Glu' not in mod and 'GlcNAc' not in mod and 'GlyGly' not in mod:
                 return modification_mapping['Pro->pyro-Glu']
-            elif 'GlyGly' in mod:
+            elif 'GlyGly' in mod and 'Gln->pyro-Glu' not in mod and 'Glu->pyro-Glu' not in mod and 'Pro->pyro-Glu' not in mod and 'GlcNAc' not in mod:
                 return modification_mapping['GlyGly']
             else:
                 raise ValueError(f'Modification with MaxQuant abbreviation {mods[start_pos]} cannot be parsed from {mod}.')
@@ -589,7 +590,7 @@ def read_MQ(
         (modification_mapping[p], [p.split()[-1].strip("()")]) for p in fixed_mods
     ]
     # in TUM_Cys_CBM files with DDA not annotated that Carboxymethyl as fixed modification
-    if 'TUM_Cys_CBM' in str(msms_file) and (['UNIMOD:6'], ['C']) not in fixed_mod_tuples:
+    if 'TUM_Cys_CBM' in str(raw_file) and (['UNIMOD:6'], ['C']) not in fixed_mod_tuples:
         fixed_mod_tuples.append((['UNIMOD:6'], ['C']))
 
 
@@ -616,7 +617,7 @@ def read_MQ(
             modified_sequence = f'{modified_sequence}-[]' if not modified_sequence.endswith(']') else modified_sequence
             sequence = re.sub(r'\[\w+\]', '[]', modified_sequence)
             # compute theoretical monoisotopic mass of sequence when CAM present
-            logging.info(sequence)
+            logging.info(f'{raw_file}: {sequence}')
             theoretical_mass = compute_monoisotopic_mass(sequence) + MOD_MASSES['[UNIMOD:4]'] * number_cys
             # add mass of modifications
             for mod in re.finditer(r'\[\w+\]', modified_sequence):
