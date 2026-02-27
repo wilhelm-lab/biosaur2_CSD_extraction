@@ -42,6 +42,7 @@ import math
 import re
 import subprocess
 import sys
+import os
 from ast import literal_eval
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
@@ -52,11 +53,14 @@ from copy import deepcopy
 
 import numpy as np
 import pandas as pd
+from psm_utils.io.maxquant import MSMS_REQUIRED_COLUMNS
 from psm_utils.io import read_file
 from psm_utils.psm import PSM
 from psm_utils import PSMList
 from pyteomics import mzml
 from codebase.charge_state_utils import create_csd_vector_columns, peptide_length_unimod, number_of_basic_sites
+import warnings
+warnings.filterwarnings("ignore")
 
 # constant
 mzTol = 5e-6
@@ -107,6 +111,10 @@ modification_mapping = {
     "ac": ["UNIMOD:1"],
     "Acetyl": ["UNIMOD:1"],
     "Acetyl (Protein N-term)": ["UNIMOD:1"],
+    "bi": ["UNIMOD:3"],
+    "Biotin": ["UNIMOD:3"],
+    "bu": ["UNIMOD:1289"],
+    "Butyryl": ["UNIMOD:1289"],
     "ca": ["UNIMOD:4"],
     "cam": ["UNIMOD:4"],
     "ci": ["UNIMOD:7"],
@@ -121,22 +129,40 @@ modification_mapping = {
            "UNIMOD:36"], # dimethylation -> also add dimethylation of Proline?
     "Dimethyl": ["UNIMOD:36"],
     "Dioxidation": ["UNIMOD:425"],
+    "fo": ["UNIMOD:122"],
+    "Formyl": ["UNIMOD:122"],
     "ga": ["UNIMOD:43"], # OGalNAc
     "GalNAc": ["UNIMOD:43"],
     "gl": ["UNIMOD:27", "UNIMOD:28", "UNIMOD:359", # pyro-Glu
            "UNIMOD:43", # GlcNAc
-           "UNIMOD:121"], # ubiquitin/GlyGly
+           "UNIMOD:121", # ubiquitin/GlyGly
+           "UNIMOD:1848"], # Glutarylation
     "GlcNAc": ["UNIMOD:43"],
+    "Gln->pyro-Glu": ["UNIMOD:28"],
+    "Glutaryl": ["UNIMOD:1848"],
+    "Glu->pyro-Glu": ["UNIMOD:27"],
     "GlyGly": ["UNIMOD:121"],
+    "hy": ["UNIMOD:35", # hydroxylation of proline
+           "UNIMOD:1849"], # hydroxyisobutyryl
+    "Hydroxyisobutyryl": ["UNIMOD:1849"],
+    "Hydroxyproline manuell (M)": ["UNIMOD:35"],
+    "ma": ["UNIMOD:747"],
+    "Malonyl": ["UNIMOD:747"],
     "me": ["UNIMOD:34"], # can be at C-term
-    "ph": ["UNIMOD:21"],
+    "ni": ["UNIMOD:354"],
+    "Nitrotyrosine (Y)": ["UNIMOD:354"],
     "ox": ["UNIMOD:35"], # can be at C-term when G
     "Oxidation (M)": ["UNIMOD:35"], # can be at C-term when G
+    "ph": ["UNIMOD:21"],
     "Phospho (STY)": ["UNIMOD:21"],
     "Phospho": ["UNIMOD:21"],
-    "Gln->pyro-Glu": ["UNIMOD:28"],
-    "Glu->pyro-Glu": ["UNIMOD:27"],
+    "pr": ["UNIMOD:58"],
+    "Propion": ["UNIMOD:58"],
     "Pro->pyro-Glu": ["UNIMOD:359"],
+    "su": ["UNIMOD:64"],
+    "Succinyl": ["UNIMOD:64"],
+    "tr": ["UNIMOD:37"],
+    "Trimethyl": ["UNIMOD:37"],
 }
 # round_bracket_modification_mapping = { f'({k})' : f'[{v}]' for k, v in modification_mapping_pre.items()}
 # square_bracket_modification_mapping = { f'[{k}]' : f'[{v}]' for k, v in modification_mapping_pre.items()}
@@ -188,8 +214,9 @@ MOD_MASSES = {
     "[UNIMOD:1342]": 329.226595,  # other TMT
     "[]": 0.0,
     "[UNIMOD:1]": 42.010565,  # Acetylation
+    "[UNIMOD:3]": 226.077598, # Biotinylation
     "[UNIMOD:4]": 57.021464,  # Carbamidomethyl
-    "[UNIMOD:5]": 43.005814,  # Carbamyl
+    #"[UNIMOD:5]": 43.005814,  # Carbamyl
     "[UNIMOD:6]": 58.005479, # Carboxymethyl
     "[UNIMOD:7]": 0.984016,  # Deamidation
     "[UNIMOD:21]": 79.966331,  # Phosphorylation
@@ -198,12 +225,21 @@ MOD_MASSES = {
     "[UNIMOD:34]": 14.01565, # Methylation
     "[UNIMOD:35]": 15.994915,  # Hydroxylation
     "[UNIMOD:36]": 28.0313, # Dimethylation
+    "[UNIMOD:37]": 42.04695, # Trimethylation
     "[UNIMOD:43]": 203.079373, # OGlcNAc and OGalNAc
+    "[UNIMOD:58]": 56.026215, # Propionylation
+    "[UNIMOD:64]": 100.016044, # Succinylation
     "[UNIMOD:121]": 114.042927, # Ubiqutination
+    "[UNIMOD:122]": 27.994915, # Formylation
     "[UNIMOD:312]": 119.004099,  # Cysteinylation
+    "[UNIMOD:354]": 44.985078, # oxidation to nitro -> nitrotryosine
     "[UNIMOD:359]": 13.979265,  # Pyro-glu from P
-    "[UNIMOD:425]": 31.989829,  # dihydroxy
-    "[UNIMOD:1363]": 68.026215 # Crotonylation
+    "[UNIMOD:425]": 31.989829,  # Dihydroxy
+    "[UNIMOD:747]": 86.000394, # Malonylation
+    "[UNIMOD:1289]": 70.041865, # Butyryl
+    "[UNIMOD:1363]": 68.026215, # Crotonylation
+    "[UNIMOD:1848]": 114.031694, # Glutarylation
+    "[UNIMOD:1849]": 86.036779, # Hydroxyisobutyrylation
 }
 
 def find_filepaths(
@@ -238,6 +274,8 @@ def find_filepaths(
     # filenames is a list of strings for the names of the non-directory files in dirpath
     for dirpath, _, filenames in root_dir.walk(on_error=print):
         for filename in filenames:
+            if 'combined_dda' in str(dirpath).lower():
+                continue
             if case_insensitive and filename.lower().endswith(file_end.lower()):
                 files.append(dirpath / filename)
             elif filename.endswith(file_end):
@@ -416,9 +454,8 @@ def mq_to_dict(p: PSM) -> dict:
         #'phospho_prob': p.metadata['Phospho (STY) Probabilities'],
         #'theor_mz': p.peptidoform.theoretical_mz,   # Noah out-commented, likely cause mods are not yet considered
         #'theor_mass': p.peptidoform.theoretical_mass,   # Noah out-commented, likely cause mods are not yet considered
-        "evidence": int(p.metadata["Evidence ID"])
-        if p.metadata["Evidence ID"] != "None"
-        else None,
+        "evidence": int(p.metadata["Evidence ID"]) if "Evidence ID" in p.metadata.keys() and p.metadata["Evidence ID"] != "None"
+        else int(p.metadata[""]) if "" in p.metadata.keys() else None,
         "charge": p.peptidoform.precursor_charge,  # this is the precursor charge
         # ------ from PSM obj.:
         "spectrum_id": p.spectrum_id,
@@ -453,7 +490,6 @@ def pick_unimod_for_ambiguous(start_pos: int, mods: dict, mod: str) -> list:
     mq_mod = mods[start_pos].group()[1:-1] # MaxQuant annotation of modification
     match mq_mod:
         case 'di':
-            # TODO if not only one present??? -> at moment only one of both can be present -> data repo???
             if 'Dimethyl' in mod and 'Dioxidation' not in mod:
                 return modification_mapping['Dimethyl']
             elif 'Dioxidation' in mod and 'Dimethyl' not in mod:
@@ -461,16 +497,25 @@ def pick_unimod_for_ambiguous(start_pos: int, mods: dict, mod: str) -> list:
             else:
                 raise ValueError(f'Modification with MaxQuant abbreviation {mods[start_pos]} cannot be parsed from {mod}.')
         case 'gl':
-            if 'GlcNAc' in mod and 'Gln->pyro-Glu' not in mod and 'Glu->pyro-Glu' not in mod and 'Pro->pyro-Glu' not in mod and 'GlyGly' not in mod:
+            if 'GlcNAc' in mod and 'Gln->pyro-Glu' not in mod and 'Glu->pyro-Glu' not in mod and 'Pro->pyro-Glu' not in mod and 'GlyGly' not in mod and 'Glutaryl' not in mod:
                 return modification_mapping['GlcNAc']
-            elif 'Gln->pyro-Glu' in mod and 'GlcNAc' not in mod and 'Glu->pyro-Glu' not in mod and 'Pro->pyro-Glu' not in mod and 'GlyGly' not in mod:
+            elif 'Gln->pyro-Glu' in mod and 'GlcNAc' not in mod and 'Glu->pyro-Glu' not in mod and 'Pro->pyro-Glu' not in mod and 'GlyGly' not in mod and 'Glutaryl' not in mod:
                 return modification_mapping['Gln->pyro-Glu'] # only at N-term
-            elif 'Glu->pyro-Glu' in mod and 'Gln->pyro-Glu' not in mod and 'GlcNAc' not in mod and 'Pro->pyro-Glu' not in mod and 'GlyGly' not in mod:
+            elif 'Glu->pyro-Glu' in mod and 'Gln->pyro-Glu' not in mod and 'GlcNAc' not in mod and 'Pro->pyro-Glu' not in mod and 'GlyGly' not in mod and 'Glutaryl' not in mod:
                 return modification_mapping['Glu->pyro-Glu'] # only at N-term
-            elif 'Pro->pyro-Glu' in mod and 'Gln->pyro-Glu' not in mod and 'Glu->pyro-Glu' not in mod and 'GlcNAc' not in mod and 'GlyGly' not in mod:
+            elif 'Pro->pyro-Glu' in mod and 'Gln->pyro-Glu' not in mod and 'Glu->pyro-Glu' not in mod and 'GlcNAc' not in mod and 'GlyGly' not in mod and 'Glutaryl' not in mod:
                 return modification_mapping['Pro->pyro-Glu']
-            elif 'GlyGly' in mod and 'Gln->pyro-Glu' not in mod and 'Glu->pyro-Glu' not in mod and 'Pro->pyro-Glu' not in mod and 'GlcNAc' not in mod:
+            elif 'GlyGly' in mod and 'Gln->pyro-Glu' not in mod and 'Glu->pyro-Glu' not in mod and 'Pro->pyro-Glu' not in mod and 'GlcNAc' not in mod and 'Glutaryl' not in mod:
                 return modification_mapping['GlyGly']
+            elif 'Glutaryl' in mod and 'GlyGly' not in mod and 'Gln->pyro-Glu' not in mod and 'Glu->pyro-Glu' not in mod and 'Pro->pyro-Glu' not in mod and 'GlcNAc' not in mod:
+                return modification_mapping['Glutaryl']
+            else:
+                raise ValueError(f'Modification with MaxQuant abbreviation {mods[start_pos]} cannot be parsed from {mod}.')
+        case 'hy':
+            if "Hydroxyisobutyryl" in mod and "Hydroxyproline manuell (M)" not in mod:
+                return modification_mapping['Hydroxyisobutyryl']
+            elif "Hydroxyproline manuell (M)" in mod and "Hydroxyisobutyryl" not in mod:
+                return modification_mapping['Hydroxyproline manuell (M)']
             else:
                 raise ValueError(f'Modification with MaxQuant abbreviation {mods[start_pos]} cannot be parsed from {mod}.')
         case _:
@@ -496,8 +541,9 @@ def parse_modifications(psm_frame: pd.DataFrame) -> dict:
                 seq = f'[]-{seq}'
             if not seq.endswith('-[]') and re.search(r'-\[[^\d\]]*\]', seq) is None:
                 seq = f'{seq}-[]'
-            if (len(re.findall(r'\]-', seq)) + len(re.findall(r'-\[', seq))) != 2:
-                logging.info(seq)
+             # TODO makes not much sense -> other test to check that correct start and ending
+            #if (len(re.findall(r'\]-', seq)) + len(re.findall(r'-\[', seq))) != 2:
+                #logging.info(seq)
             # which modifications annotaed in sequence and in 'Modifications' column
             mods_annotated = psm_frame.loc[index, 'modifications']
             mods_seq = {}
@@ -567,16 +613,51 @@ def read_MQ(
 
     logging.info(f"Reading PSMs from {msms_file}.")
 
-    raw_file = str(msms_file).split('/')[6]
+    raw_file = str(msms_file).split('/')[-3]
 
     # from compomics psm_utils repo
     try:
+        '''# if have already read once but did not work, don't try again but read reduced file
+        less_columns_msms = str(msms_file).replace('.txt', '_less_columns_less_rows.txt')
+        if os.path.isfile(less_columns_msms):
+            print('Less columns')
+            #msms_helper = pd.read_csv(less_columns_msms, sep='\t')
+            #msms_helper.to_csv(less_columns_msms, sep='\t')
+            #del msms_helper
+            #print('Wrote csv')
+            psms = read_file(
+                str(less_columns_msms), filetype="msms"
+            )
+        else:
+            print('Normal')
+            psms = read_file(
+                str(msms_file)
+            )  # this returns a PSMList object (a list of PSM obj., each w/ extracted info from MQ file); expects filepath as string'''
         psms = read_file(
-            str(msms_file)
-        )  # this returns a PSMList object (a list of PSM obj., each w/ extracted info from MQ file); expects filepath as string
+                    str(str(msms_file).replace('.txt', '_less_columns_1.txt')), filetype="msms"
+                )
+        print('read 1')
+        for index in range(2, 4):
+            psms.extend(read_file(
+                    str(str(msms_file).replace('.txt', f'_less_columns_{index}.txt')), filetype="msms"
+                ))
+            print(f'read {index}')
+        print(len(psms))
     except UnicodeDecodeError:
-        logging.info(f'Could not read {msms_file}.')
-        return None
+        try:
+            msms_helper = pd.read_csv(msms_file, sep='\t')
+            msms_helper = msms_helper.drop(columns='Matches') # problem in some files with character '°'
+            new_file = str(msms_file).replace('.txt', '')
+            msms_helper.to_csv(f'{new_file}_less_columns.txt', sep='\t')
+            psms = read_file(
+                str(f'{new_file}_less_columns.txt'), filetype="msms"
+            )
+        except UnicodeDecodeError:
+            logging.info(f'Could not read {msms_file}.')
+            return None
+        except Exception:
+            logging.info('Any other error than UnicodeDecodeError occurred.')
+            return None
 
     # for logging purposes
     logging.info(f"{raw_file}: creating psms worked.")
@@ -586,13 +667,19 @@ def read_MQ(
     logger.info(psm_frame, extra={"header": f"psm_frame (parsed MQ output from {raw_file}), shape={psm_frame.shape}"})
 
     #  fixed modifications specific per rawfile, parsed from summary.txt
-    fixed_mod_tuples = [
+    fixed_mod_tuples_raw = [
         (modification_mapping[p], [p.split()[-1].strip("()")]) for p in fixed_mods
     ]
+    fixed_mod_tuples = []
+    for mod_tuple in fixed_mod_tuples_raw:
+        if len(mod_tuple[1]) > 1:
+            for amino_acid in mod_tuple[1]:
+                fixed_mod_tuples.append(tuple(mod_tuple[0], [amino_acid]))
+        else:
+            fixed_mod_tuples.append(mod_tuple)
     # in TUM_Cys_CBM files with DDA not annotated that Carboxymethyl as fixed modification
-    if 'TUM_Cys_CBM' in str(raw_file) and (['UNIMOD:6'], ['C']) not in fixed_mod_tuples:
+    if 'TUM_Cys_CBM' in str(msms_file) and (['UNIMOD:6'], ['C']) not in fixed_mod_tuples:
         fixed_mod_tuples.append((['UNIMOD:6'], ['C']))
-
 
     # TODO might want to handle TMT later (?)
     # check if CAM is present in dataset and only then add to fixed modifications
@@ -604,7 +691,8 @@ def read_MQ(
                 seq_w_cys = psm
                 break
         
-        if seq_w_cys is not None: 
+        if seq_w_cys is not None:
+            # somewhere between here and next print is a problem
             number_cys = seq_w_cys.peptidoform.sequence.count('C')
             # add fixed modifications to sequence
             seq_w_cys_list = PSMList(psm_list=[deepcopy(seq_w_cys)])
@@ -621,7 +709,7 @@ def read_MQ(
             theoretical_mass = compute_monoisotopic_mass(sequence) + MOD_MASSES['[UNIMOD:4]'] * number_cys
             # add mass of modifications
             for mod in re.finditer(r'\[\w+\]', modified_sequence):
-                if mod.group()[1:-1] in ['di', 'gl']:
+                if mod.group()[1:-1] in ['di', 'gl', 'hy']:
                     unimod_id = pick_unimod_for_ambiguous(mod.span()[0], {mod.span()[0]: mod}, seq_w_cys.metadata['Modifications'])
                     theoretical_mass += MOD_MASSES[f'[{unimod_id[0]}]']
                 else:
@@ -667,6 +755,7 @@ def read_MQ(
     # add first parsed match to psm_frame -> TODO what if multiple solutions stored? -> duplicate entry if multiple??
     psm_seqs = [parsed_seqs[seq][str(mz)][0] if seq in parsed_seqs.keys() and str(mz) in parsed_seqs[seq].keys() else seq
                 for seq, mz in zip(psm_frame['proforma'], psm_frame['precursor_mz'])]
+    # check that only one possible mass stored -> good if output is {1}
     logging.info(f'{raw_file}: {set([len(seqs[mass]) for seqs in parsed_seqs.values() for mass in seqs.keys()])}')
     psm_seqs = [seq[:-3] if seq.endswith('-[]') else seq for seq in psm_seqs]
     psm_frame['proforma'] = psm_seqs
@@ -960,7 +1049,7 @@ def groupPFMs(features, faims_mode=False):
     # features that don't fit into any group (mass or RT are off), are dropped <-- TODO reconsider in future, how to use more features!
     # features.drop(features.index[features['feature_group_id'] == -1], axis=0, inplace=True)
 
-    logging.info("Solving multiple assignements if needed")
+    logging.info("Solving multiple assignments if needed")
     features_mapped = features.drop(
         features.index[features["feature_group_id"] == -1], axis=0
     )
@@ -1534,6 +1623,7 @@ def extract_csd_of_1mq_file_per_raw(msms_file_path: Path):
         csd_table.to_parquet(
             csd_output, index=False
         )  # save the CSD per feature groups - not yet aggregated to peptides & with abs. intensity values
+        logging.info(f'Wrote {csd_output} after completion of parsing.')
 
     logging.info(f"CSD processing of all raw files of {msms_file_path} completed")
 
@@ -1580,7 +1670,7 @@ def runner(args: argparse.Namespace):
                 if not raw_path.with_suffix(".mzML").exists()
             ]
 
-        with ProcessPoolExecutor() as executor:
+        with ProcessPoolExecutor(max_workers=20) as executor:
             executor.map(
                 raw_to_mzml,  # has internal check to not repeat for existing mzML files
                 rawfile_paths,
@@ -1613,8 +1703,8 @@ def runner(args: argparse.Namespace):
                 f"biosaur2 is not installed in your conda environment. Do so by running: `pip install biosaur2`\n{e}"
             )
             sys.exit(1)  # exiting with a non zero value for returning from an error
-
-        with ProcessPoolExecutor() as executor:
+        
+        with ProcessPoolExecutor(max_workers=10) as executor:
             executor.map(extract_biosaur2_features, mzml_file_paths)
 
     # do CSD extraction
@@ -1632,7 +1722,7 @@ def runner(args: argparse.Namespace):
     logging.info(f"first 2 files to be processed: {msms_files[:2]}")
 
     # run CSD extraction per msms.txt file
-    with ProcessPoolExecutor() as executor:
+    with ProcessPoolExecutor(max_workers=20) as executor:
         executor.map(extract_csd_of_1mq_file_per_raw, msms_files)
 
 
