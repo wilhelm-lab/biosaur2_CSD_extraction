@@ -65,7 +65,7 @@ warnings.filterwarnings("ignore")
 # constant
 mzTol = 5e-6
 index_max = 2
-PROTON = 1.00727646677
+PROTON = 1.00727646677 # TODO replace in code with PARTICLE_MASS["PROTON"]??
 
 
 # global variable
@@ -106,7 +106,6 @@ logger.addHandler(ch)
 
 
 # New modification mapping with UNIMOD
-# modification_mapping_pre = {
 modification_mapping = {
     "ac": ["UNIMOD:1"],
     "Acetyl": ["UNIMOD:1"],
@@ -164,9 +163,6 @@ modification_mapping = {
     "tr": ["UNIMOD:37"],
     "Trimethyl": ["UNIMOD:37"],
 }
-# round_bracket_modification_mapping = { f'({k})' : f'[{v}]' for k, v in modification_mapping_pre.items()}
-# square_bracket_modification_mapping = { f'[{k}]' : f'[{v}]' for k, v in modification_mapping_pre.items()}
-# modification_mapping = round_bracket_modification_mapping | square_bracket_modification_mapping
 
 # initialize other masses
 PARTICLE_MASSES = {"PROTON": 1.007276467, "ELECTRON": 0.00054858}
@@ -210,8 +206,6 @@ AA_MASSES = {
 }
 
 MOD_MASSES = {
-    "[UNIMOD:737]": 229.162932,  # TMT_6
-    "[UNIMOD:1342]": 329.226595,  # other TMT
     "[]": 0.0,
     "[UNIMOD:1]": 42.010565,  # Acetylation
     "[UNIMOD:3]": 226.077598, # Biotinylation
@@ -235,8 +229,10 @@ MOD_MASSES = {
     "[UNIMOD:354]": 44.985078, # oxidation to nitro -> nitrotryosine
     "[UNIMOD:359]": 13.979265,  # Pyro-glu from P
     "[UNIMOD:425]": 31.989829,  # Dihydroxy
+    "[UNIMOD:737]": 229.162932,  # TMT_6
     "[UNIMOD:747]": 86.000394, # Malonylation
     "[UNIMOD:1289]": 70.041865, # Butyryl
+    "[UNIMOD:1342]": 329.226595,  # other TMT
     "[UNIMOD:1363]": 68.026215, # Crotonylation
     "[UNIMOD:1848]": 114.031694, # Glutarylation
     "[UNIMOD:1849]": 86.036779, # Hydroxyisobutyrylation
@@ -418,15 +414,15 @@ def compute_monoisotopic_mass(modified_sequence: str):
         elif part in MOD_MASSES:
             total_mass += MOD_MASSES[part]
 
-    if modified_sequence.endswith('_'):
+    if modified_sequence.endswith("_"):
         total_mass += MASSES["C_TERMINUS"]
-    if modified_sequence.startswith('_'):
+    if modified_sequence.startswith("_"):
         total_mass += MASSES["N_TERMINUS"]
     # add mass of C-terminus again if modification there
     # TODO change if C-terminal modifications will be present at some point
-    if re.search(r'-\[UNIMOD:\d{1,4}\]$', modified_sequence) is not None:
+    if re.search(r"-\[UNIMOD:\d{1,4}\]$", modified_sequence) is not None:
         total_mass += MASSES["C_TERMINUS"]
-    if re.search(r'^\[UNIMOD:\d{1,4}\]-', modified_sequence) is not None:
+    if re.search(r"^\[UNIMOD:\d{1,4}\]-", modified_sequence) is not None:
         total_mass += MASSES["N_TERMINUS"]
 
     return total_mass
@@ -469,23 +465,22 @@ def mq_to_dict(p: PSM) -> dict:
         "source": p.source,
         "rt": p.retention_time,
         "decoy": p.is_decoy,
-        "modifications": p.metadata['Modifications'],
+        "modifications": p.metadata["Modifications"],
     }
 
 def pick_unimod_for_ambiguous(start_pos: int, mods: dict, mod: str) -> list:
     """
-    This method returns the UNIMOD ID(s) of the modifications that can be present at the amino acid.
+    This method returns the UNIMOD ID of the modification that should present at the amino acid.
     For annotations in the MaxQuant output that are used multiple times for different modifications,
-    the information given in the 'Modifications' column of the msms.txt file are used to identify which modification is present.
+    the information given in the 'Modifications' column of the msms.txt file is used to identify which modification is present.
 
     :param start_pos: The index of the '[' in the modified sequence.
     :param mods: A dictionary that takes the start position of a modification as key and the value is the 
         corresponding Match object of the modification annotation in the sequence.
     :param mod: The MaxQuant modification annotation in the 'Modifications' column of the msms.txt file.
-    :param previous_aa: The amino acid that is modified.
     :raise ValueError: If not the known modifications are annotated in the 'Modifications' column for ambiguous annotations in the sequence.
 
-    :return: A list of possible UNIMOD IDs that could be present at the amino acid at certain start_pos.
+    :return: A list with the possible UNIMOD ID that could be present at the amino acid at a certain start_pos.
     """
     mq_mod = mods[start_pos].group()[1:-1] # MaxQuant annotation of modification
     match mq_mod:
@@ -524,8 +519,7 @@ def pick_unimod_for_ambiguous(start_pos: int, mods: dict, mod: str) -> list:
 
 def parse_modifications(psm_frame: pd.DataFrame) -> dict:
     """
-    The MaxQuant annotated modifications in the precursor sequences are parsed to UNIMOD annotation. Therefore, the mass of
-    the precursor is considered to correctly annotated modifications that are ambiguously annotated in MAxQuant.
+    The MaxQuant annotated modifications in the precursor sequences are parsed to UNIMOD annotation.
 
     :param psm_frame: A DataFrame that was generated from a PSMList using the mq_to_dict method.
     
@@ -537,14 +531,11 @@ def parse_modifications(psm_frame: pd.DataFrame) -> dict:
         seq = deepcopy(orig_seq)
         if re.search(r'\[[^\d\]]*\]', seq) is not None:
             # add empty brackets at start and end of sequences for correct mass calculation
-            if not seq.startswith('['):
+            if not seq.endswith('[]-') and re.search(r'\[[^\d\]]*\]-', seq) is None:
                 seq = f'[]-{seq}'
             if not seq.endswith('-[]') and re.search(r'-\[[^\d\]]*\]', seq) is None:
                 seq = f'{seq}-[]'
-             # TODO makes not much sense -> other test to check that correct start and ending
-            #if (len(re.findall(r'\]-', seq)) + len(re.findall(r'-\[', seq))) != 2:
-                #logging.info(seq)
-            # which modifications annotaed in sequence and in 'Modifications' column
+            # which modifications annotated in sequence and in 'Modifications' column
             mods_annotated = psm_frame.loc[index, 'modifications']
             mods_seq = {}
             for mod in re.finditer(r'\[[^\d\]]+\]', seq):
@@ -588,7 +579,6 @@ def parse_modifications(psm_frame: pd.DataFrame) -> dict:
             for poss_seq in poss_seqs:
                 theoretical_mass = compute_monoisotopic_mass(poss_seq)
                 # check if mass of parsed sequence equal to measured mass of precursor
-                #logging.info(f'{poss_seq} has the following mass: {theoretical_mass}. The difference to the original sequence is {abs(measured_mass - theoretical_mass)}')
                 if theoretical_mass - 0.5 <= measured_mass and theoretical_mass + 0.5 >= measured_mass:
                     matches.append(poss_seq)
             if len(matches) == 0:
@@ -617,32 +607,18 @@ def read_MQ(
 
     # from compomics psm_utils repo
     try:
-        '''# if have already read once but did not work, don't try again but read reduced file
-        less_columns_msms = str(msms_file).replace('.txt', '_less_columns_less_rows.txt')
+        # if have already read once but did not work, don't try again but read reduced file
+        less_columns_msms = str(msms_file).replace('.txt', '_less_columns.txt')
         if os.path.isfile(less_columns_msms):
             print('Less columns')
-            #msms_helper = pd.read_csv(less_columns_msms, sep='\t')
-            #msms_helper.to_csv(less_columns_msms, sep='\t')
-            #del msms_helper
-            #print('Wrote csv')
             psms = read_file(
                 str(less_columns_msms), filetype="msms"
-            )
+            )  # this returns a PSMList object (a list of PSM obj., each w/ extracted info from MQ file); expects filepath as string
         else:
             print('Normal')
             psms = read_file(
                 str(msms_file)
-            )  # this returns a PSMList object (a list of PSM obj., each w/ extracted info from MQ file); expects filepath as string'''
-        psms = read_file(
-                    str(str(msms_file).replace('.txt', '_less_columns_1.txt')), filetype="msms"
-                )
-        print('read 1')
-        for index in range(2, 4):
-            psms.extend(read_file(
-                    str(str(msms_file).replace('.txt', f'_less_columns_{index}.txt')), filetype="msms"
-                ))
-            print(f'read {index}')
-        print(len(psms))
+            )  # this returns a PSMList object (a list of PSM obj., each w/ extracted info from MQ file); expects filepath as string
     except UnicodeDecodeError:
         try:
             msms_helper = pd.read_csv(msms_file, sep='\t')
@@ -700,6 +676,7 @@ def read_MQ(
             seq_w_cys_list.apply_fixed_modifications()
             seq_w_cys = seq_w_cys_list[0]
 
+            # format modified sequence correctly with []- at start and -[] at end
             modified_sequence = seq_w_cys.peptidoform.modified_sequence
             modified_sequence = f'[]-{modified_sequence}' if not modified_sequence.startswith('[') else modified_sequence
             modified_sequence = f'{modified_sequence}-[]' if not modified_sequence.endswith(']') else modified_sequence
@@ -723,9 +700,6 @@ def read_MQ(
             else:
                 logging.info(f'{raw_file}: CAM not present')
             
-            # CAM is added per default
-            #if ("UNIMOD:4", ["C"]) not in fixed_mod_tuples:
-                #fixed_mod_tuples.append(("UNIMOD:4", ["C"]))
         else:
             logging.info(f'{raw_file}: No cysteine present that could be modified.')
     else:
@@ -1427,6 +1401,8 @@ def extract_csd_of_1mq_file_per_raw(msms_file_path: Path):
         # prepare all the needed paths here
         # the dir where the raw file(s) lie is the base_path variable - this dir will then hold all the intermediate files
         rawfile_path, base_path = find_raw_dir(msms_file_path, rf_name)
+        if rawfile_path is None and base_path is None:
+            continue
 
         features_path = base_path / f"{rf_name}.features.tsv"
         if not features_path.exists():
