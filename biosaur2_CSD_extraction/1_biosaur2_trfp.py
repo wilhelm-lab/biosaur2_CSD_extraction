@@ -48,7 +48,7 @@ from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from subprocess import CalledProcessError
-from typing import Tuple
+from typing import Tuple, List
 from copy import deepcopy
 
 import numpy as np
@@ -61,6 +61,9 @@ from pyteomics import mzml
 from codebase.charge_state_utils import create_csd_vector_columns, peptide_length_unimod, number_of_basic_sites
 import warnings
 warnings.filterwarnings("ignore")
+
+os.environ["DLOMIX_BACKEND"] = "pytorch"
+from dlomix.data.processing.feature_tables import PTM_MOD_DELTA_MASS_LOOKUP
 
 # constant
 mzTol = 5e-6
@@ -203,6 +206,9 @@ AA_MASSES = {
     "-[]": MASSES["C_TERMINUS"],
 }
 
+# can theoretically switch to PTM_MOD_DELTA_MASS_LOOKUP but at least
+# '[UNIMOD:27]-' and '[UNIMOD:28]-' are missing -> need to check what
+# else missing and add
 MOD_MASSES = {
     "[]": 0.0,
     "[UNIMOD:1]": 42.010565,  # Acetylation
@@ -600,6 +606,61 @@ def parse_modifications(psm_frame: pd.DataFrame) -> dict:
     return parsed_seqs
 
 
+def check_for_unannotated_fixed_mod(data: PSMList, amino_acid: str, unimod_id: int, fixed_mod_tuples: List[Tuple]) -> bool:
+    """
+    Check if the given modification needs to be present in the data based on the 
+    introduced mass difference. One sequence containing the amino acid is searched and
+    the mass without and with the modification is calculated and compared to the measured
+    mass.
+    
+    :param PSMList data: The sequences for which the presence of the fixed modification
+            is checked.
+    :param str amino_acid: The amino acid at which the fixed modification would be located.
+    :param int unimod_id: The UNIMOD ID of the fixed modification.
+    :param List[Tuple] fixed_mod_tuples: So far found fixed modifications.
+
+    :return: True if the modification must be present and False if not.
+    """
+    seq_w_cys = None
+    # search for sequence containing C to test whether measured mass equals to mass w/ or w/o CAM
+    for psm in data:
+        if amino_acid in psm.peptidoform.sequence:
+            seq_w_cys = psm
+            break
+        
+    if seq_w_cys is not None:
+        number_cys = seq_w_cys.peptidoform.sequence.count('C')
+        # add fixed modifications to sequence
+        seq_w_cys_list = PSMList(psm_list=[deepcopy(seq_w_cys)])
+        seq_w_cys_list.add_fixed_modifications(fixed_mod_tuples)
+        seq_w_cys_list.apply_fixed_modifications()
+        seq_w_cys = seq_w_cys_list[0]
+
+        # format modified sequence correctly with '[]-' at start and '-[]' at end
+        modified_sequence = seq_w_cys.peptidoform.modified_sequence
+        modified_sequence = f'[]-{modified_sequence}' if not modified_sequence.startswith('[') else modified_sequence
+        modified_sequence = f'{modified_sequence}-[]' if not modified_sequence.endswith(']') else modified_sequence
+        sequence = re.sub(r'\[\w+\]', '[]', modified_sequence)
+        # compute theoretical monoisotopic mass of sequence when CAM present
+        theoretical_mass = compute_monoisotopic_mass(sequence) + MOD_MASSES['[UNIMOD:4]'] * number_cys
+        # add mass of modifications
+        for mod in re.finditer(r'\[\w+\]', modified_sequence):
+            if mod.group()[1:-1] in ['di', 'gl', 'hy']:
+                unimod_id = pick_unimod_for_ambiguous(mod.span()[0], {mod.span()[0]: mod}, seq_w_cys.metadata['Modifications'])
+                theoretical_mass += MOD_MASSES[f'[{unimod_id[0]}]']
+            else:
+                    heoretical_mass += MOD_MASSES[f'[{modification_mapping[mod.group()[1:-1]][0]}]']
+        # measured_mass of sequence
+        measured_mass = seq_w_cys.precursor_mz * seq_w_cys.get_precursor_charge() - seq_w_cys.get_precursor_charge() * ATOM_MASSES["H"]
+
+        # CAM in sequence? yes then add to fixed_mod_tuples, else not
+        if measured_mass >= theoretical_mass - 1.0 and measured_mass <= theoretical_mass + 1.0:
+            return True
+        else:
+            return False
+    return False
+
+
 def read_MQ(
     msms_file: Path,
     fixed_mods: list,
@@ -638,11 +699,11 @@ def read_MQ(
             psms = read_file(
                 str(f'{new_file}_less_columns.txt'), filetype="msms"
             )
-        except UnicodeDecodeError:
-            logging.info(f'Could not read {msms_file}.')
+        except UnicodeDecodeError as e:
+            logging.err(f'Could not read {msms_file}. {e}')
             return None
         except Exception:
-            logging.info('Any other error than UnicodeDecodeError occurred.')
+            logging.err(f'Any other error than UnicodeDecodeError occurred. Could not read {msms_file}. {e}')
             return None
 
     # for logging purposes
@@ -652,68 +713,33 @@ def read_MQ(
     )
     logger.info(psm_frame, extra={"header": f"psm_frame (parsed MQ output from {raw_file}), shape={psm_frame.shape}"})
 
+    # TODO might want to handle TMT later (?)
+
     # fixed modifications specific for each raw file contained in summary.txt
     fixed_mod_tuples_raw = [
         (modification_mapping[p], [p.split()[-1].strip("()")]) for p in fixed_mods
     ]
     fixed_mod_tuples = []
+    # make list of all fixed mods so that each entry equals ("UNIMOD:4", ['C']) or (["UNIMOD:4"], ['C'])
     for mod_tuple in fixed_mod_tuples_raw:
+        # if multiple amino acids can be modified by modification:
+        # split string up and make separate entry for ech amino acid
         if len(mod_tuple[1]) > 1:
             for amino_acid in mod_tuple[1]:
                 fixed_mod_tuples.append(tuple(mod_tuple[0], [amino_acid]))
         else:
             fixed_mod_tuples.append(mod_tuple)
-    # in TUM_Cys_CBM files with DDA: no annotated that Carboxymethyl as fixed modification
-    if 'TUM_Cys_CBM' in str(msms_file) and (['UNIMOD:6'], ['C']) not in fixed_mod_tuples:
+    # in TUM_Cys_CBM files with DDA: no annotation that Carboxymethyl as fixed modification
+    if 'TUM_Cys_CBM' in str(msms_file) and (['UNIMOD:6'], ['C']) not in fixed_mod_tuples and check_for_unannotated_fixed_mod(data=psms,
+                                                                                                                             amino_acid='C',
+                                                                                                                             unimod_id=6):
         fixed_mod_tuples.append((['UNIMOD:6'], ['C']))
-
-    # TODO might want to handle TMT later (?)
     # check if CAM is present in dataset and only then add to fixed modifications
-    if (["UNIMOD:4"], ["C"]) not in fixed_mod_tuples and ("UNIMOD:4", ["C"]) not in fixed_mod_tuples:
-        seq_w_cys = None
-        # search for sequence containing C
-        for psm in psms:
-            if 'C' in psm.peptidoform.sequence:
-                seq_w_cys = psm
-                break
-        
-        if seq_w_cys is not None:
-            number_cys = seq_w_cys.peptidoform.sequence.count('C')
-            # add fixed modifications to sequence
-            seq_w_cys_list = PSMList(psm_list=[deepcopy(seq_w_cys)])
-            seq_w_cys_list.add_fixed_modifications(fixed_mod_tuples)
-            seq_w_cys_list.apply_fixed_modifications()
-            seq_w_cys = seq_w_cys_list[0]
+    if (["UNIMOD:4"], ["C"]) not in fixed_mod_tuples and ("UNIMOD:4", ["C"]) not in fixed_mod_tuples and check_for_unannotated_fixed_mod(data=psms,
+                                                                                                                             amino_acid='C',
+                                                                                                                             unimod_id=4):
+        fixed_mod_tuples.append((['UNIMOD:4'], ['C']))
 
-            # format modified sequence correctly with '[]-' at start and '-[]' at end
-            modified_sequence = seq_w_cys.peptidoform.modified_sequence
-            modified_sequence = f'[]-{modified_sequence}' if not modified_sequence.startswith('[') else modified_sequence
-            modified_sequence = f'{modified_sequence}-[]' if not modified_sequence.endswith(']') else modified_sequence
-            sequence = re.sub(r'\[\w+\]', '[]', modified_sequence)
-            # compute theoretical monoisotopic mass of sequence when CAM present
-            logging.info(f'{raw_file}: {sequence}')
-            theoretical_mass = compute_monoisotopic_mass(sequence) + MOD_MASSES['[UNIMOD:4]'] * number_cys
-            # add mass of modifications
-            for mod in re.finditer(r'\[\w+\]', modified_sequence):
-                if mod.group()[1:-1] in ['di', 'gl', 'hy']:
-                    unimod_id = pick_unimod_for_ambiguous(mod.span()[0], {mod.span()[0]: mod}, seq_w_cys.metadata['Modifications'])
-                    theoretical_mass += MOD_MASSES[f'[{unimod_id[0]}]']
-                else:
-                    theoretical_mass += MOD_MASSES[f'[{modification_mapping[mod.group()[1:-1]][0]}]']
-            # measured_mass of sequence
-            measured_mass = seq_w_cys.precursor_mz * seq_w_cys.get_precursor_charge() - seq_w_cys.get_precursor_charge() * ATOM_MASSES["H"]
-
-            # CAM in sequence? yes then add to fixed_mod_tuples, else not
-            if ("UNIMOD:4", ["C"]) not in fixed_mod_tuples and measured_mass >= theoretical_mass - 1.0 and measured_mass <= theoretical_mass + 1.0:
-                fixed_mod_tuples.append(("UNIMOD:4", ["C"]))
-                logging.info(f'{raw_file}: CAM present')
-            else:
-                logging.info(f'{raw_file}: CAM not present')
-            
-        else:
-            logging.info(f'{raw_file}: No cysteine present that could be modified.')
-    else:
-        logging.info('CAM already present in fixed modifications.')
     # this combo of 2 commands adds so-far-missing annotations for fixed mods --> changed to Unimod
     psms.add_fixed_modifications(fixed_mod_tuples)
     psms.apply_fixed_modifications()
@@ -747,7 +773,7 @@ def read_MQ(
     
     psm_frame["proforma"] = psm_frame["proforma"].str.replace(
         "-[", "[", regex=False
-    )  # converting c-term modifications to modifications of the last AA # TODO correct with methylation and oxidation as C-terminal modifications??
+    )  # converting c-term modifications to modifications of the last AA # FIXME correct with methylation and oxidation as C-terminal modifications??
     # add unmodified C- and N-termini
     psm_frame["proforma"] = psm_frame["proforma"].apply(
         lambda s: s + "-[]" if not s.endswith("-[]") else s
