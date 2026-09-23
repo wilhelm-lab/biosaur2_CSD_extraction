@@ -1,13 +1,14 @@
-"""Utilities for recursively discovering files and locating raw mass spectrometry data relative to MaxQuant result files."""
+"""Utilities for recursively discovering files and locating raw mass spectrometry data relative to MQ result files.
+
+Author: Ayla Schröder
+"""
 
 import logging
 from pathlib import Path
 from typing import Tuple
 
 
-def find_filepaths(
-    root_dir: Path, file_end: str, case_insensitive: bool = True
-) -> list:
+def find_filepaths(root_dir: Path, file_end: str, case_insensitive: bool = True) -> list:
     """Return all file paths under *root_dir* whose name ends with *file_end*.
 
     The file-end specification can be more than the file extension (e.g.
@@ -81,9 +82,7 @@ def find_raw_dir(msms_file_path: Path, rf_name: str) -> Tuple[Path, Path]:
             break
 
     if not rawfile_path.exists():
-        logging.info(
-            f"Could not find rawfile {rf_name} in {msms_file_path} or up to 2 levels up, skipping rawfile"
-        )
+        logging.info(f"Could not find rawfile {rf_name} in {msms_file_path} or up to 2 levels up, skipping rawfile")
         return None, None
 
     base_path = rawfile_path.parent

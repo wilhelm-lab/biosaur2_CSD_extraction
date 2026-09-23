@@ -57,7 +57,8 @@ def raw_to_mzml(rawfile_path: Path):
         )
     except CalledProcessError as e:
         logging.warning(
-            f"TRFP execution via HPC slurm module failed.\n{e}\n --> Calling ThermoRawFileParser.exe directly (expecting it in home folder)"
+            f"""TRFP execution via HPC slurm module failed.\n{e}\n --> Calling ThermoRawFileParser.exe directly 
+            (expecting it in home folder)"""
         )
         try:
             process = subprocess.run(
@@ -67,9 +68,7 @@ def raw_to_mzml(rawfile_path: Path):
                 stderr=subprocess.PIPE,
             )
         except CalledProcessError as e:  # TODO find proper Exception
-            logging.warning(
-                f"TRFP execution via ~/ThermoRawFileParser1.4.5/ThermoRawFileParser.exe failed.\n{e}"
-            )
+            logging.warning(f"TRFP execution via ~/ThermoRawFileParser1.4.5/ThermoRawFileParser.exe failed.\n{e}")
             sys.exit(1)  # exiting with a non zero value for returning from an error
 
     std_out = process.stdout.decode("utf-8")

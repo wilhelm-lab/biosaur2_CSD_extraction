@@ -72,20 +72,14 @@ def runner(args: argparse.Namespace):
     # optionally run ThermoRawFileParser
     # ----------------------------------
     if run_trfp:
-        logging.info(
-            "transform raw to mzML files - this uses the ThermoRawFileParser module on the HPC cluster!"
-        )
+        logging.info("transform raw to mzML files - this uses the ThermoRawFileParser module on the HPC cluster!")
 
         rawfile_paths = find_filepaths(root_dir, ".raw")
         logging.info(f"first 2 files to be processed: {rawfile_paths[:2]}")
 
         if not overwrite:
             # only run for files that don't already have the output
-            rawfile_paths = [
-                raw_path
-                for raw_path in rawfile_paths
-                if not raw_path.with_suffix(".mzML").exists()
-            ]
+            rawfile_paths = [raw_path for raw_path in rawfile_paths if not raw_path.with_suffix(".mzML").exists()]
 
         with ProcessPoolExecutor() as executor:
             executor.map(raw_to_mzml, rawfile_paths)
@@ -101,9 +95,7 @@ def runner(args: argparse.Namespace):
         if not overwrite:
             # only run for files that don't already have the output
             mzml_file_paths = [
-                mzml_path
-                for mzml_path in mzml_file_paths
-                if not mzml_path.with_suffix(".features.tsv").exists()
+                mzml_path for mzml_path in mzml_file_paths if not mzml_path.with_suffix(".features.tsv").exists()
             ]
 
         # check if biosaur2 is installed by calling its help page
@@ -118,15 +110,14 @@ def runner(args: argparse.Namespace):
             )
             sys.exit(1)  # exiting with a non zero value for returning from an error
 
-        extract_bs_fn = partial(
-            extract_biosaur2_features, min_charge=min_charge, max_charge=max_charge
-        )
+        extract_bs_fn = partial(extract_biosaur2_features, min_charge=min_charge, max_charge=max_charge)
         with ProcessPoolExecutor() as executor:
             executor.map(extract_bs_fn, mzml_file_paths)
 
     # do CSD extraction
     # -----------------
-    # extract abs. intensities (feature areas) & group to CSD per feature group - can have several occurences per modified sequence!
+    # extract abs. intensities (feature areas) & group to CSD per feature group - can have several 
+    # occurences per modified sequence!
     # NO aggregation across raw files!
 
     logging.info("extract CSDs")
@@ -151,14 +142,13 @@ def runner(args: argparse.Namespace):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(
-        formatter_class=argparse.RawDescriptionHelpFormatter, description=__doc__
-    )
+    parser = argparse.ArgumentParser(formatter_class=argparse.RawDescriptionHelpFormatter, description=__doc__)
 
     parser.add_argument(
         "-r",
         "--root",
-        help="root directory to start recursive searches for files from, intermediate outputs will be stored inplace, defaults to .",
+        help="root directory to start recursive searches for files from, " \
+        "intermediate outputs will be stored inplace, defaults to .",
         type=str,
         default=".",
     )
@@ -177,13 +167,15 @@ if __name__ == "__main__":
     parser.add_argument(
         "-w",
         "--overwrite",
-        help="flag to overwrite existing TRFP mzML files, biosaur2 feature tables & created CSD tables in parquet format",
+        help="flag to overwrite existing TRFP mzML files, biosaur2 feature tables & " \
+        "created CSD tables in parquet format",
         action="store_true",  # stores the value True to the variable overwrite if -w is an CL argument
     )
     parser.add_argument(
         "-x",
         "--run_trfp_xic",
-        help="flag to run TRFP a second time, this time in xic mode, based on the biosaur2 features to extract more XICs from raw data - contains no QC criteria!",
+        help="flag to run TRFP a second time, this time in xic mode, based on the biosaur2 features " \
+        "to extract more XICs from raw data - contains no QC criteria!",
         action="store_true",  # stores the value True to the variable run_trfp_xic if -x is an CL argument
     )
 

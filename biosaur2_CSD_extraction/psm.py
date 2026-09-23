@@ -141,9 +141,7 @@ def mq_to_dict(p: PSM) -> dict:
             r"/\d+$", "", handle_old_mq_mods(p.peptidoform.proforma)
         ),  # added handling of old MQ mods here, TODO this needs testing
         "sequence": p.peptidoform.sequence,
-        "evidence": int(p.metadata["Evidence ID"])
-        if p.metadata["Evidence ID"] != "None"
-        else None,
+        "evidence": int(p.metadata["Evidence ID"]) if p.metadata["Evidence ID"] != "None" else None,
         "charge": p.peptidoform.precursor_charge,  # this is the precursor charge
         # ------ from PSM obj.:
         "spectrum_id": p.spectrum_id,
@@ -191,16 +189,12 @@ def read_MQ(
     psms = read_file(str(msms_file))
 
     logging.info("creating psms worked.")
-    psm_frame = pd.DataFrame(
-        [mq_to_dict(psm) for psm in psms]
-    )
+    psm_frame = pd.DataFrame([mq_to_dict(psm) for psm in psms])
     logger.info(psm_frame, extra={"header": f"psm_frame (parsed MQ output), shape={psm_frame.shape}"})
 
     psms.rename_modifications(modification_mapping)
 
-    fixed_mod_tuples = [
-        (modification_mapping[p], [p.split()[-1].strip("()")]) for p in fixed_mods
-    ]
+    fixed_mod_tuples = [(modification_mapping[p], [p.split()[-1].strip("()")]) for p in fixed_mods]
     if ("UNIMOD:4", ["C"]) not in fixed_mod_tuples:
         fixed_mod_tuples.append(("UNIMOD:4", ["C"]))
 
@@ -208,19 +202,13 @@ def read_MQ(
     psms.apply_fixed_modifications()
 
     logging.info("Converting to DataFrame.")
-    psm_frame = pd.DataFrame(
-        [mq_to_dict(psm) for psm in psms]
-    )
+    psm_frame = pd.DataFrame([mq_to_dict(psm) for psm in psms])
     psm_frame["proforma"] = psm_frame["proforma"].str.replace(
         "-[", "[", regex=False
     )  # converting c-term modifications to modifications of the last AA
     # add unmodified C- and N-termini
-    psm_frame["proforma"] = psm_frame["proforma"].apply(
-        lambda s: s + "-[]" if not s.endswith("-[]") else s
-    )
-    psm_frame["proforma"] = psm_frame["proforma"].apply(
-        lambda s: "[]-" + s if not s.startswith("[") else s
-    )
+    psm_frame["proforma"] = psm_frame["proforma"].apply(lambda s: s + "-[]" if not s.endswith("-[]") else s)
+    psm_frame["proforma"] = psm_frame["proforma"].apply(lambda s: "[]-" + s if not s.startswith("[") else s)
     psm_frame["theor_mass"] = psm_frame["proforma"].apply(
         compute_monoisotopic_mass
     )  # done here w/ Method by Noah, cause value of psm_utils didn't cover mods in same way (?)
@@ -228,9 +216,7 @@ def read_MQ(
     logging.info(f"Read {psm_frame.shape[0]} PSMs")
 
     # correcting masses to match non calibrated features
-    evidence = pd.read_csv(
-        msms_file.parent / "evidence.txt", sep="\t", index_col="id", low_memory=False
-    )
+    evidence = pd.read_csv(msms_file.parent / "evidence.txt", sep="\t", index_col="id", low_memory=False)
     ppm_shift = (
         evidence.rename(lambda s: s.lower(), axis=1)
         .reindex(psm_frame["evidence"])["uncalibrated mass error [ppm]"]

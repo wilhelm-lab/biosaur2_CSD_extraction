@@ -64,10 +64,7 @@ def matching_idx(
     base_combo = (
         (df["rtStart"] < single_entry[se_rt_start]).astype(int)
         + (df["rtEnd"] > single_entry[se_rt_end]).astype(int)
-        + (
-            np.abs((df["massCalib"] - single_entry[se_mass]) / single_entry[se_mass])
-            < mzTol
-        ).astype(int)
+        + (np.abs((df["massCalib"] - single_entry[se_mass]) / single_entry[se_mass]) < mzTol).astype(int)
     )
     if use_charge:
         reference += 1
@@ -114,13 +111,13 @@ def matchPSM(psm, features, faims_mode=False):
         # FIXME
 
     elif sum(match_index) == 1:
-        features.loc[
-            match_index, "match"
-        ] += f';{psm["proforma"]}'  # during the 'apply' cycles of matchPSM(), several PSMs could match a particular feature
+        features.loc[match_index, "match"] += (
+            f";{psm['proforma']}"  # during 'apply' cycles of matchPSM(), several PSMs could match a particular feature
+        )
         # FIXME
 
         # also save andromeda score! - TODO do this in a more elegant way
-        features.loc[match_index, "andromeda_score"] += f';{psm["score"]}'
+        features.loc[match_index, "andromeda_score"] += f";{psm['score']}"
 
 
 def groupPFMs(features, faims_mode=False):
@@ -181,27 +178,24 @@ def groupPFMs(features, faims_mode=False):
                     == 3
                 ]
 
-            # require scanApex indices (scan number of the peak apex) of the other features to be not more than index_max (global var, value 2) away
+            # require scanApex indices (scan number of the peak apex) of the other features to be not more than 
+            # index_max (global var, value 2) away
             # == very cheap proxy for peak shape
             group_ind = join_candidates.index[
-                np.abs(
-                    join_candidates["scanApex"] - join_candidates.at[index, "scanApex"]
-                )
-                <= index_max
+                np.abs(join_candidates["scanApex"] - join_candidates.at[index, "scanApex"]) <= index_max
             ]
 
-            # create new group / assign feature to the single existing group / assign feature to the more fitting feature group
+            # create new group/assign feature to the single existing group/assign feature to the more fitting feat. gr.
             occupied = (
                 features.loc[group_ind, "feature_group_id"] != -1
             )  # features are already assigned to other feat. groups
             if np.any(occupied):
-                occupied_feature_group_id = np.unique(
-                    features.loc[group_ind[occupied], "feature_group_id"]
-                )
+                occupied_feature_group_id = np.unique(features.loc[group_ind[occupied], "feature_group_id"])
                 if len(occupied_feature_group_id) > 1:
                     # due to the curr. feature, 2 previously separate feature groups are combined
                     logging.warning(
-                        f"WARNING several putative feature groups observed for feature {index}; candidate IDS: {group_ind}; feature_group_ids: {occupied_feature_group_id}"
+                        f"""WARNING several putative feature groups observed for feature {index}; 
+                        candidate IDS: {group_ind}; feature_group_ids: {occupied_feature_group_id}"""
                     )
                     logging.info("Finding group with the smallest mass difference:")
                     # assign feature to the more fitting feature group
@@ -210,40 +204,32 @@ def groupPFMs(features, faims_mode=False):
                     for i in occupied_feature_group_id:
                         delta = np.abs(
                             features.at[index, "massCalib"]
-                            - np.mean(
-                                features.loc[
-                                    features["feature_group_id"] == i, "massCalib"
-                                ]
-                            )
+                            - np.mean(features.loc[features["feature_group_id"] == i, "massCalib"])
                         )
                         if delta < best_delta:
                             best_feature_group_id = i
                             best_delta = delta
 
                     logging.info(
-                        f"Best feature_group_id: {best_feature_group_id}; w/ best mast delta of: {best_delta} | feature {index} now assigned there"
+                        f"""Best feature_group_id: {best_feature_group_id}; w/ best mast delta of: {best_delta} | 
+                        feature {index} now assigned there"""
                     )
-                    features.loc[
-                        group_ind[~occupied], "feature_group_id"
-                    ] = best_feature_group_id
+                    features.loc[group_ind[~occupied], "feature_group_id"] = best_feature_group_id
 
                 else:
                     # assign the current feature to the 1 existing group
-                    features.loc[
-                        group_ind, "feature_group_id"
-                    ] = occupied_feature_group_id[0]
+                    features.loc[group_ind, "feature_group_id"] = occupied_feature_group_id[0]
 
             else:
                 # create a new group w/ new feature_group_id
                 features.loc[group_ind, "feature_group_id"] = feature_group_id
                 feature_group_id += 1
 
-    # features that don't fit into any group (mass or RT are off), are dropped <-- TODO reconsider in future, how to use more features!
+    # features that don't fit into any group (mass or RT are off), are dropped 
+    # <-- TODO reconsider in future, how to use more features!
 
     logging.info("Solving multiple assignements if needed")
-    features_mapped = features.drop(
-        features.index[features["feature_group_id"] == -1], axis=0
-    )
+    features_mapped = features.drop(features.index[features["feature_group_id"] == -1], axis=0)
     # try solving multiple assignment cases (in quite a simple way)
     # also getting some stats
     counts = {"Cases": 0, "Joinable": 0, "Disjoint": 0, "Multicase": 0}
@@ -253,38 +239,21 @@ def groupPFMs(features, faims_mode=False):
             # one of the charge states of the feature group occurs several times
             counts["Cases"] += 1
             z = gid[1]
-            candidates = features_mapped[
-                features_mapped["feature_group_id"] == gid[0]
-            ].copy()
+            candidates = features_mapped[features_mapped["feature_group_id"] == gid[0]].copy()
             # more than one double assignment per feature group
-            if not np.all(
-                candidates[candidates["charge"] != z]
-                .groupby("charge")
-                .count()["massCalib"]
-                == 1
-            ):
+            if not np.all(candidates[candidates["charge"] != z].groupby("charge").count()["massCalib"] == 1):
                 counts["Multicase"] += 1
-                logging.warning(
-                    f"WARNING several charge states occur multiple times per feature group:"
-                )
+                logging.warning("WARNING several charge states occur multiple times per feature group:")
                 logger.info(candidates)
 
-            scans = (
-                group["mono_hills_scan_lists"]
-                .str.slice(1, -1)
-                .apply(np.fromstring, sep=",")
-            )
+            scans = group["mono_hills_scan_lists"].str.slice(1, -1).apply(np.fromstring, sep=",")
             sorted_index = (scans.apply(np.min).sort_values()).index
             # feature can be merged - all scan numbers are consecutive with max 1 gap
             if np.all(
-                scans[sorted_index[1:]].apply(np.min).values
-                - scans[sorted_index[0:-1]].apply(np.max).values
-                <= 2
+                scans[sorted_index[1:]].apply(np.min).values - scans[sorted_index[0:-1]].apply(np.max).values <= 2
             ):
                 counts["Joinable"] += 1
-                remove = group.index.drop(
-                    group.index[np.argmax(group["intensityApex"])]
-                )
+                remove = group.index.drop(group.index[np.argmax(group["intensityApex"])])
                 # mark as unneeded, cause joined
                 features_mapped.loc[remove, "charge"] = 0
             else:

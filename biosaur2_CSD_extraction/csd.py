@@ -1,4 +1,5 @@
-"""Charge State Distribution (CSD) extraction: XIC integration, feature group aggregation, and per-raw-file CSD table generation.
+"""Charge State Distribution (CSD) extraction: XIC integration, feature group aggregation, 
+and per-raw-file CSD table generation.
 
 This module implements the core CSD preparation described in Gorshkov et al.,
 2024, with the following adjustments:
@@ -22,7 +23,7 @@ from subprocess import CalledProcessError
 import numpy as np
 import pandas as pd
 
-from .constants import PROTON, logger, mzTol
+from .constants import PROTON
 from .feature_matching import groupPFMs, matchPSM
 from .file_utils import find_raw_dir
 from .psm import read_MQ
@@ -54,11 +55,7 @@ def extract_feature_properties(group, faims_mode=False):
     """
     # this is a check to only process feature groups that have a peptide sequence assigned
     group["sequence"] = group["match"].str.replace(r"\/\d+?", "", regex=True)
-    sequence_vect = (
-        group.loc[group["match"].astype(str) != "", "sequence"]
-        .str.split(";", expand=True)
-        .values.flatten()
-    )
+    sequence_vect = group.loc[group["match"].astype(str) != "", "sequence"].str.split(";", expand=True).values.flatten()
     sequence_vect = np.unique(sequence_vect[sequence_vect != None])
 
     if len(sequence_vect) > 0:
@@ -125,7 +122,7 @@ def expand_charges(row, min_charge, max_charge, mode):
     """
     charge = np.arange(min_charge, max_charge + 1).reshape(-1, 1)  # creates a 2D array
     mz = row["mass"] / charge + PROTON * mode  # 2D array
-    index = [f'{row["feature_group_id"]}_{z[0]}' for z in charge]
+    index = [f"{row['feature_group_id']}_{z[0]}" for z in charge]
     result = pd.DataFrame(mz, columns=["mz"], index=index)
     result["z"] = charge
     result["mass"] = row["mass"]  # mean of feature group
@@ -135,7 +132,7 @@ def expand_charges(row, min_charge, max_charge, mode):
     result["proforma"] = row["proforma"]
     result["feature_group_id"] = row["feature_group_id"]
     if "FAIMS" in row.keys():
-        result["scan_filter"] = f'ms cv={row["FAIMS"]}'
+        result["scan_filter"] = f"ms cv={row['FAIMS']}"
 
     return result
 
@@ -199,34 +196,28 @@ def second_trfp_xics_mode(
     # there can still be several entries for the same peptide seq., but then with diff. e.g. RT values each time
     # --> different starting points for subsequent TRFP XIC
     agg_feature_groups = (
-        features[features.feature_group_id != -1]
-        .groupby("feature_group_id")
-        .apply(extract_feature_properties)
+        features[features.feature_group_id != -1].groupby("feature_group_id").apply(extract_feature_properties)
     )
     agg_feature_groups.index.names = ["feature_group_id", "proforma"]
     agg_feature_groups.reset_index(inplace=True)
 
     # making mz-table with all theoretical m/z values, args: row, min_charge, max_charge, mode
     mz_table_raw = pd.concat(
-        agg_feature_groups.apply(
-            expand_charges, axis=1, args=(min_charge, max_charge, 1)
-        ).tolist()
+        agg_feature_groups.apply(expand_charges, axis=1, args=(min_charge, max_charge, 1)).tolist()
     )  # agg_feature_groups table, but exploded across range of CSs --> calc. all putative m/z
     # reduce mz_table to the actually measured m/z range
     mz_table = mz_table_raw[
-        (mz_table_raw.mz >= np.floor(features["mz"].min()))
-        & (mz_table_raw.mz <= np.ceil(features["mz"].max()))
+        (mz_table_raw.mz >= np.floor(features["mz"].min())) & (mz_table_raw.mz <= np.ceil(features["mz"].max()))
     ].copy()  # w/o copy, get SettingWithCopyWarning
 
     mz_table["tolerance"] = 5
     mz_table["tolerance_unit"] = "ppm"
-    mz_table[
-        "comment"
-    ] = (
+    mz_table["comment"] = (
         mz_table.index
     )  # this is the feature_group_id, based on which the calc. was started & the charge
     logging.info(
-        f"mz_table (agg. PFM groups w/ all hypothetical CS + m/zs) | all calc. m/z: {mz_table_raw.shape}, reduced to measured m/z range: {mz_table.shape} | total # PFM groups: {agg_feature_groups.shape[0]}"
+        f"""mz_table (agg. PFM groups w/ all hypothetical CS + m/zs) | all calc. m/z: {mz_table_raw.shape}, 
+        reduced to measured m/z range: {mz_table.shape} | total # PFM groups: {agg_feature_groups.shape[0]}"""
     )
 
     # TRFP searches based on mz (w/ a tolerance of 5ppm) & rt_start & rt_end
@@ -239,26 +230,27 @@ def second_trfp_xics_mode(
             xic_input,
         )
 
-    # run TRFP in xic mode: returns chromatogram data based on JSON filter input, specifying neither output dir or file, writes to the input directory.
+    # run TRFP in xic mode: returns chromatogram data based on JSON filter input, specifying neither output dir or file,
+    # writes to the input directory.
     try:
         # try HPC slurm module
-        logging.info(
-            f"Using TRFP to extract data for {mz_table.shape[0]} candidate XICs"
-        )
+        logging.info(f"Using TRFP to extract data for {mz_table.shape[0]} candidate XICs")
         process = subprocess.run(
             [
                 "bash",
                 "-c",
-                f"""module load thermorawfileparser/1.4.3 && mono ThermoRawFileParser.exe xic -i={rawfile_path} -j={xic_input_json} && module unload thermorawfileparser/1.4.3""",
+                f"""module load thermorawfileparser/1.4.3 && mono ThermoRawFileParser.exe 
+                xic -i={rawfile_path} -j={xic_input_json} && module unload thermorawfileparser/1.4.3""",
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=True,
         )
-    except CalledProcessError as e:
+    except CalledProcessError:
         logging.info(
-            f"TRFP execution via HPC slurm module failed --> Calling ThermoRawFileParser.exe directly (expecting it in home folder)"
+            """TRFP execution via HPC slurm module failed --> Calling ThermoRawFileParser.exe directly 
+            (expecting it in home folder)"""
         )
         # try local install
         try:
@@ -266,7 +258,8 @@ def second_trfp_xics_mode(
                 [
                     "bash",
                     "-c",
-                    f"mono ~/ThermoRawFileParser1.4.5/ThermoRawFileParser.exe xic -i {rawfile_path} -j {xic_input_json}",
+                    f"""mono ~/ThermoRawFileParser1.4.5/ThermoRawFileParser.exe 
+                    xic -i {rawfile_path} -j {xic_input_json}""",
                 ],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
@@ -274,9 +267,7 @@ def second_trfp_xics_mode(
                 check=True,
             )
         except CalledProcessError as ex:
-            logging.warning(
-                f"TRFP execution via ~/ThermoRawFileParser1.4.5/ThermoRawFileParser.exe also failed.\n{ex}"
-            )
+            logging.warning(f"TRFP execution via ~/ThermoRawFileParser1.4.5/ThermoRawFileParser.exe also failed.\n{ex}")
             raise Exception("TRFP XIC extraction failed")
 
     # reading TRFP xic output
@@ -286,8 +277,11 @@ def second_trfp_xics_mode(
     chromatograms['Content'] > list of dicts like the following:
 
         {'Meta':
-            {'MzStart': 377.5270677699096, 'MzEnd': 377.53084305946373, 'RtStart': 14.6846118442667, 'RtEnd': 15.0878532621333, 'Comment': '725_3'},
-            'RetentionTimes': [14.684611844266668, 14.718002039466667, 14.751485913066666, 14.784717992, 14.819194054399999, 14.852729885333334, 14.885959831466666, 14.9191609616, 14.952982055733335, 14.986495130666666, 15.021114705333334, 15.055632289866667, 15.087853262133333],
+            {'MzStart': 377.5270677699096, 'MzEnd': 377.53084305946373, 'RtStart': 14.6846118442667, 
+            'RtEnd': 15.0878532621333, 'Comment': '725_3'},
+            'RetentionTimes': [14.684611844266668, 14.718002039466667, 14.751485913066666, 14.784717992, 
+            14.819194054399999, 14.852729885333334, 14.885959831466666, 14.9191609616, 14.952982055733335, 
+            14.986495130666666, 15.021114705333334, 15.055632289866667, 15.087853262133333],
             'Intensities': [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 41378.09765625]
         }
     """
@@ -295,16 +289,12 @@ def second_trfp_xics_mode(
         chromatograms = json.load(xic_output)
 
     # integrity check
-    if not np.all(
-        mz_table["comment"]
-        == [cr["Meta"]["Comment"] for cr in chromatograms["Content"]]
-    ):
+    if not np.all(mz_table["comment"] == [cr["Meta"]["Comment"] for cr in chromatograms["Content"]]):
         logging.critical("Misalignment between XICs and mz_table!")
         raise Exception("Misalignment; processing failed")
     # calculating areas - the following 2 operations ASSUME the ORDER is PRESERVED
     mz_table["area"] = [
-        AUC(np.array(cr["RetentionTimes"]), np.array(cr["Intensities"]))
-        for cr in chromatograms["Content"]
+        AUC(np.array(cr["RetentionTimes"]), np.array(cr["Intensities"])) for cr in chromatograms["Content"]
     ]
     mz_table["intensity_lists"] = [cr["Intensities"] for cr in chromatograms["Content"]]
     mz_table["rt_lists"] = [cr["RetentionTimes"] for cr in chromatograms["Content"]]
@@ -312,14 +302,10 @@ def second_trfp_xics_mode(
     mz_table = mz_table[~(mz_table.area.isna() | (mz_table.area == 0))]
     # prepare some columns in preparation for later merging w/ TRFP results
     mz_table["source"] = "TRFP"
-    mz_table["feature_group_id"] = (
-        mz_table["comment"].str.split("_", expand=True).iloc[:, 0]
-    )  # .astype(int)
+    mz_table["feature_group_id"] = mz_table["comment"].str.split("_", expand=True).iloc[:, 0]  # .astype(int)
     mz_table.insert(0, "feature_id", range(1, 1 + len(mz_table)))
     mz_table.loc[:, "feature_id"] = mz_table.feature_id.astype(str)
-    mz_table["label"] = mz_table[["feature_group_id", "feature_id"]].agg(
-        "|".join, axis=1
-    )
+    mz_table["label"] = mz_table[["feature_group_id", "feature_id"]].agg("|".join, axis=1)
     mz_table["mz_rounded"] = mz_table["mz"].round(3)
     mz_table = mz_table.rename(
         columns={
@@ -348,9 +334,7 @@ def second_trfp_xics_mode(
     del tmp_sideways_merge
     mz_table["level2_TRFP"] = ""
     mz_table.loc[(mz_table.level1_TRFP != "x"), "level2_TRFP"] = "x"
-    mz_table["datasource_featureID_z_mz"] = mz_table[
-        ["source", "label", "charge", "mz_rounded"]
-    ].agg("_".join, axis=1)
+    mz_table["datasource_featureID_z_mz"] = mz_table[["source", "label", "charge", "mz_rounded"]].agg("_".join, axis=1)
 
     logging.info(f"Retrieved MS1 TRFP XICs: {mz_table.shape}")
     return mz_table
@@ -446,12 +430,11 @@ def extract_csd_of_1mq_file_per_raw(
     # modified from Gorshkov et al., 2024 extract_CSD_phospho.py main()
 
     # extract fixed modifications from summary.txt --> assumption: all raw files of a search share the same fixed mods
-    # TODO later: might want to differentiate raw files, look at commit 7bc647c90ce088ef38a5cecbd5f95a5585e9c222 (but needs some more work)
+    # TODO later: might want to differentiate raw files, look at commit 7bc647c90ce088ef38a5cecbd5f95a5585e9c222 
+    # (but needs some more work)
     summary = pd.read_csv(msms_file_path.parent / "summary.txt", sep="\t")
     fixed_mod_cols = [
-        col
-        for col in ["Fixed modifications", "Multi modifications"]
-        if col in summary.columns and summary[col].any()
+        col for col in ["Fixed modifications", "Multi modifications"] if col in summary.columns and summary[col].any()
     ]
     fixed_mods = []
     if fixed_mod_cols:
@@ -463,33 +446,29 @@ def extract_csd_of_1mq_file_per_raw(
     # iterate over all rawfiles in the msms.txt
     for rf_name, psms in psm_frame.groupby("run"):
         # prepare all the needed paths here
-        # the dir where the raw file(s) lie is the base_path variable - this dir will then hold all the intermediate files
+        # the dir where the raw file(s) lie is the base_path variable, this dir will then hold all intermediate files
         rawfile_path, base_path = find_raw_dir(msms_file_path, rf_name)
 
         features_path = base_path / f"{rf_name}.features.tsv"
         if not features_path.exists():
             logging.warning(
-                f"biosaur2 features file not found for {rf_name}, the rest of the steps will be skipped for this raw file"
+                f"""biosaur2 features file not found for {rf_name}, 
+                the rest of the steps will be skipped for this raw file"""
             )
             continue
 
-        # this is the processing result per raw file ("wide" format table w/ csd per feature group) - check for its existence to optimize runtime
+        # this is the processing result per raw file ("wide" format table w/ csd per feature group) 
+        # - check for its existence to optimize runtime
         csd_output = base_path / f"{rf_name}_csd_fg.parquet"  # save in a central place!
         if csd_output.exists() and not overwrite:
-            logging.info(
-                f"{csd_output} file already exists, moving on to the next raw file"
-            )
+            logging.info(f"{csd_output} file already exists, moving on to the next raw file")
             continue
 
-        id_features_output = (
-            base_path / f"{rf_name}_identified_features_biosaur.parquet"
-        )
+        id_features_output = base_path / f"{rf_name}_identified_features_biosaur.parquet"
         if run_trfp_xic:
             xic_input_json = base_path / f"{rf_name}_mz.json"
             xic_output_json = base_path / f"{rf_name}.json"
-            id_features_output = (
-                base_path / f"{rf_name}_identified_features_biosaur_n_trfp.parquet"
-            )
+            id_features_output = base_path / f"{rf_name}_identified_features_biosaur_n_trfp.parquet"
 
         # load features extracted by biosaur2
         features = pd.read_csv(
@@ -515,21 +494,23 @@ def extract_csd_of_1mq_file_per_raw(
         features["match"] = features["match"].apply(
             lambda s: ";".join(set(s.strip(";").split(";")))
         )  # "match" column contains peptide seq.; if several peptide seq. matched --> str w/ concatenated seq.
-        features["andromeda_score"] = features["andromeda_score"].apply(
-            lambda s: set(s.strip(";").split(";"))
-        )
+        features["andromeda_score"] = features["andromeda_score"].apply(lambda s: set(s.strip(";").split(";")))
         features["match_count"] = features["match"].str.count(";") + 1
         features.loc[features["match"] == "", "match_count"] = 0
         logging.info(
-            f'{features.shape} | Found PFMs (= matches between biosaur2 features & parsed MQ-results): {Counter(features["match_count"])}  <-- displayed features counts are split by # of matches to unique peptide seq.)'
+            f"""{features.shape} | Found PFMs (= matches between biosaur2 features & parsed MQ-results): 
+            {Counter(features['match_count'])}  <-- displayed features counts are split 
+            by # of matches to unique peptide seq.)"""
         )
 
         logging.info("Grouping PFMs")
         groupPFMs(
             features
-        )  # modifies in-place --> removes features that couldn't be matched to a peptide seq., groups features w/ matching mass & RT, removes the rest
-        # introduces unique feature_group_id column: each entry in the resulting table has a unique combo of feature_group_id + charge
-        # a unique peptide sequence (match) + charge combo can be assigned several feature_group_id's --> different RT ranges per creation
+        )  # modifies in-place --> removes features that couldn't be matched to a peptide seq., 
+        # groups features w/ matching mass & RT, removes the rest introduces unique feature_group_id column: 
+        # each entry in the resulting table has a unique combo of feature_group_id + charge
+        # a unique peptide sequence (match) + charge combo can be assigned several feature_group_id's 
+        # --> different RT ranges per creation
         # each feature_group_id (= each feature group) needs to have at least 1 pep. seq. assigned to it
 
         # transfer seq. to all participants of a feature group
@@ -541,9 +522,9 @@ def extract_csd_of_1mq_file_per_raw(
             if (feat != -1) & (0 in feat_df["match_count"].values):
                 counter += 1
                 # assign sequ. occuring in feature group - retrieval of seq. is so convoluted due to empty stings
-                features.loc[
-                    feat_df[(feat_df["match_count"] == 0)].index, "modified_sequence"
-                ] = list(filter(bool, feat_df["match"].unique()))[0]
+                features.loc[feat_df[(feat_df["match_count"] == 0)].index, "modified_sequence"] = list(
+                    filter(bool, feat_df["match"].unique())
+                )[0]
         # prepare some columns in preparation for later merging w/ TRFP results
         features["source"] = "biosaur2"
         features["level1_biosaur"] = ""
@@ -555,39 +536,36 @@ def extract_csd_of_1mq_file_per_raw(
         ] = "x"
         features.loc[:, "feature_group_id"] = features.feature_group_id.astype(str)
         features.loc[:, "feature_id"] = features.feature_id.astype(str)
-        features["label"] = features[
-            ["feature_group_id", "feature_id", "level1_biosaur"]
-        ].agg("|".join, axis=1)
+        features["label"] = features[["feature_group_id", "feature_id", "level1_biosaur"]].agg("|".join, axis=1)
         features["mz_rounded"] = features["mz"].round(3)
         features.loc[:, "charge"] = features.charge.astype(str)
         features.loc[:, "mz_rounded"] = features.mz_rounded.astype(str)
-        features["datasource_featureID_z_mz"] = features[
-            ["source", "label", "charge", "mz_rounded"]
-        ].agg("_".join, axis=1)
+        features["datasource_featureID_z_mz"] = features[["source", "label", "charge", "mz_rounded"]].agg(
+            "_".join, axis=1
+        )
         features["intensity_lists"] = features["mono_hills_intensity_list"]
         # calc. individual RT values - assumption: equally spaced
-        features["rt_lists"] = features.apply(
-            lambda row: np.linspace(row.rtStart, row.rtEnd, row.nScans), axis=1
-        )
+        features["rt_lists"] = features.apply(lambda row: np.linspace(row.rtStart, row.rtEnd, row.nScans), axis=1)
         features["area"] = features.apply(
-            lambda row: AUC(
-                np.array(row["rt_lists"]), np.array(row["mono_hills_intensity_list"])
-            ),
+            lambda row: AUC(np.array(row["rt_lists"]), np.array(row["mono_hills_intensity_list"])),
             axis=1,
         )
 
         logging.info(
-            f"biosaur2 features table w/ grouped PFMs, shape={features.shape}, # features assigned to a group={len(features[features.feature_group_id != -1])}, # unique feature_group_ids={len(features.feature_group_id.drop_duplicates())}, # unique peptide seq (incl. mods)={len(features.match.drop_duplicates())}, # of feature groups with peptide ID transfer={counter}"
+            f"""biosaur2 features table w/ grouped PFMs, shape={features.shape}, 
+            # features assigned to a group={len(features[features.feature_group_id != -1])}, 
+            # unique feature_group_ids={len(features.feature_group_id.drop_duplicates())}, 
+            # # unique peptide seq (incl. mods)={len(features.match.drop_duplicates())}, 
+            # # of feature groups with peptide ID transfer={counter}"""
         )
 
         if features.shape[0] == 0:
-            logging.warning(
-                f"{rf_name} - no features left after grouping, the rest will be skipped"
-            )
+            logging.warning(f"{rf_name} - no features left after grouping, the rest will be skipped")
             continue
 
         if run_trfp_xic:
-            # TRFP can be run a second time - this time in XIC mode - on a query of rt start & end & masses, build from features table
+            # TRFP can be run a second time - this time in XIC mode - on a query of rt start & end & masses, 
+            # build from features table
             mz_table = second_trfp_xics_mode(
                 features, rawfile_path, xic_input_json, xic_output_json, min_charge, max_charge
             )
@@ -600,22 +578,17 @@ def extract_csd_of_1mq_file_per_raw(
             feature_out_df = features
 
         # reduce to those entries w/ identification
-        feature_out_df_filt = feature_out_df[
-            feature_out_df.modified_sequence.str.len() > 0
-        ]
+        feature_out_df_filt = feature_out_df[feature_out_df.modified_sequence.str.len() > 0]
         feature_out_df_filt["raw_file"] = rf_name
         feature_out_df_filt.to_parquet(id_features_output, index=False)
 
-        # transform feature-centric table /w separate CS to CSD format per feature_group_id ("wide" table), using area as intensity measure - can have several occurences per modified_sequence!
+        # transform feature-centric table /w separate CS to CSD format per feature_group_id ("wide" table), 
+        # using area as intensity measure - can have several occurences per modified_sequence!
         csd_table = pd.DataFrame(
-            feature_out_df_filt.groupby("feature_group_id")
-            .apply(aggregate_csd)
-            .tolist()
+            feature_out_df_filt.groupby("feature_group_id").apply(aggregate_csd).tolist()
         )  # basically a pivot transformation, bringing charges into wide format
         csd_table.rename(
-            columns={
-                k: v for k, v in zip(csd_table.columns, csd_table.columns.astype(str))
-            },
+            columns={k: v for k, v in zip(csd_table.columns, csd_table.columns.astype(str))},
             inplace=True,
         )
         csd_table = csd_table.reindex(columns=sorted(csd_table.columns))
