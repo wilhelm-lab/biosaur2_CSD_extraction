@@ -77,7 +77,7 @@ def extract_biosaur2_features(mzML_path: Path, min_charge: int, max_charge: int)
     """
     # from biosaur2 github repo:
     # The **centroided** mzML file is required for of the script.
-    # -minlh: Minimum number of MS1 scans for peaks extracted from the mzML file. 
+    # -minlh: Minimum number of MS1 scans for peaks extracted from the mzML file.
     #   Optimal usually is in 1-3 range for 5-15 min LC gradients and 5-10 for 60-180 min gradients. Default = 2
     # -cmin: Minimum allowed charge for isotopic clusters. Default = 1
     # -cmax: Maximal allowed charge for isotopic clusters. Default = 6

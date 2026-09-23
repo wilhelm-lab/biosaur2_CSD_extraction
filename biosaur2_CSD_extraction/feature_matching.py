@@ -153,7 +153,6 @@ def groupPFMs(features, faims_mode=False):
     # only start from features where a match to an MS2-based peptide seq. could be established,
     # but integrates also unmatched features (no peptide seq. assigned) into feature groups
     for index in features.index[features["match_count"] > 0]:
-        current_feature = features.loc[index]
         if features.at[index, "feature_group_id"] == -1:  # == not assigned so far
             mass = features.at[index, "massCalib"]
             start = features.at[index, "rtStart"]
@@ -178,7 +177,7 @@ def groupPFMs(features, faims_mode=False):
                     == 3
                 ]
 
-            # require scanApex indices (scan number of the peak apex) of the other features to be not more than 
+            # require scanApex indices (scan number of the peak apex) of the other features to be not more than
             # index_max (global var, value 2) away
             # == very cheap proxy for peak shape
             group_ind = join_candidates.index[
@@ -194,7 +193,7 @@ def groupPFMs(features, faims_mode=False):
                 if len(occupied_feature_group_id) > 1:
                     # due to the curr. feature, 2 previously separate feature groups are combined
                     logging.warning(
-                        f"""WARNING several putative feature groups observed for feature {index}; 
+                        f"""WARNING several putative feature groups observed for feature {index};
                         candidate IDS: {group_ind}; feature_group_ids: {occupied_feature_group_id}"""
                     )
                     logging.info("Finding group with the smallest mass difference:")
@@ -211,7 +210,7 @@ def groupPFMs(features, faims_mode=False):
                             best_delta = delta
 
                     logging.info(
-                        f"""Best feature_group_id: {best_feature_group_id}; w/ best mast delta of: {best_delta} | 
+                        f"""Best feature_group_id: {best_feature_group_id}; w/ best mast delta of: {best_delta} |
                         feature {index} now assigned there"""
                     )
                     features.loc[group_ind[~occupied], "feature_group_id"] = best_feature_group_id
@@ -225,7 +224,7 @@ def groupPFMs(features, faims_mode=False):
                 features.loc[group_ind, "feature_group_id"] = feature_group_id
                 feature_group_id += 1
 
-    # features that don't fit into any group (mass or RT are off), are dropped 
+    # features that don't fit into any group (mass or RT are off), are dropped
     # <-- TODO reconsider in future, how to use more features!
 
     logging.info("Solving multiple assignements if needed")

@@ -44,15 +44,15 @@ from functools import partial
 from pathlib import Path
 from subprocess import CalledProcessError
 
-# Allow running this script directly (filename starts with digit, so not importable as module)
-_pkg_root = Path(__file__).resolve().parent.parent
-if str(_pkg_root) not in sys.path:
-    sys.path.insert(0, str(_pkg_root))
-
 from biosaur2_CSD_extraction.biosaur import extract_biosaur2_features
 from biosaur2_CSD_extraction.csd import extract_csd_of_1mq_file_per_raw
 from biosaur2_CSD_extraction.file_utils import find_filepaths
 from biosaur2_CSD_extraction.trfp import raw_to_mzml
+
+# Allow running this script directly (filename starts with digit, so not importable as module)
+_pkg_root = Path(__file__).resolve().parent.parent
+if str(_pkg_root) not in sys.path:
+    sys.path.insert(0, str(_pkg_root))
 
 
 def runner(args: argparse.Namespace):
@@ -116,7 +116,7 @@ def runner(args: argparse.Namespace):
 
     # do CSD extraction
     # -----------------
-    # extract abs. intensities (feature areas) & group to CSD per feature group - can have several 
+    # extract abs. intensities (feature areas) & group to CSD per feature group - can have several
     # occurences per modified sequence!
     # NO aggregation across raw files!
 
@@ -147,7 +147,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "-r",
         "--root",
-        help="root directory to start recursive searches for files from, " \
+        help="root directory to start recursive searches for files from, "
         "intermediate outputs will be stored inplace, defaults to .",
         type=str,
         default=".",
@@ -167,14 +167,14 @@ if __name__ == "__main__":
     parser.add_argument(
         "-w",
         "--overwrite",
-        help="flag to overwrite existing TRFP mzML files, biosaur2 feature tables & " \
+        help="flag to overwrite existing TRFP mzML files, biosaur2 feature tables & "
         "created CSD tables in parquet format",
         action="store_true",  # stores the value True to the variable overwrite if -w is an CL argument
     )
     parser.add_argument(
         "-x",
         "--run_trfp_xic",
-        help="flag to run TRFP a second time, this time in xic mode, based on the biosaur2 features " \
+        help="flag to run TRFP a second time, this time in xic mode, based on the biosaur2 features "
         "to extract more XICs from raw data - contains no QC criteria!",
         action="store_true",  # stores the value True to the variable run_trfp_xic if -x is an CL argument
     )

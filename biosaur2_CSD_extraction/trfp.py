@@ -57,7 +57,7 @@ def raw_to_mzml(rawfile_path: Path):
         )
     except CalledProcessError as e:
         logging.warning(
-            f"""TRFP execution via HPC slurm module failed.\n{e}\n --> Calling ThermoRawFileParser.exe directly 
+            f"""TRFP execution via HPC slurm module failed.\n{e}\n --> Calling ThermoRawFileParser.exe directly
             (expecting it in home folder)"""
         )
         try:

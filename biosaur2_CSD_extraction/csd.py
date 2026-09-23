@@ -1,4 +1,4 @@
-"""Charge State Distribution (CSD) extraction: XIC integration, feature group aggregation, 
+"""Charge State Distribution (CSD) extraction: XIC integration, feature group aggregation,
 and per-raw-file CSD table generation.
 
 This module implements the core CSD preparation described in Gorshkov et al.,
@@ -56,7 +56,7 @@ def extract_feature_properties(group, faims_mode=False):
     # this is a check to only process feature groups that have a peptide sequence assigned
     group["sequence"] = group["match"].str.replace(r"\/\d+?", "", regex=True)
     sequence_vect = group.loc[group["match"].astype(str) != "", "sequence"].str.split(";", expand=True).values.flatten()
-    sequence_vect = np.unique(sequence_vect[sequence_vect != None])
+    sequence_vect = np.unique(sequence_vect[sequence_vect is not None])
 
     if len(sequence_vect) > 0:
         if faims_mode:
@@ -216,7 +216,7 @@ def second_trfp_xics_mode(
         mz_table.index
     )  # this is the feature_group_id, based on which the calc. was started & the charge
     logging.info(
-        f"""mz_table (agg. PFM groups w/ all hypothetical CS + m/zs) | all calc. m/z: {mz_table_raw.shape}, 
+        f"""mz_table (agg. PFM groups w/ all hypothetical CS + m/zs) | all calc. m/z: {mz_table_raw.shape},
         reduced to measured m/z range: {mz_table.shape} | total # PFM groups: {agg_feature_groups.shape[0]}"""
     )
 
@@ -235,11 +235,11 @@ def second_trfp_xics_mode(
     try:
         # try HPC slurm module
         logging.info(f"Using TRFP to extract data for {mz_table.shape[0]} candidate XICs")
-        process = subprocess.run(
+        _ = subprocess.run(
             [
                 "bash",
                 "-c",
-                f"""module load thermorawfileparser/1.4.3 && mono ThermoRawFileParser.exe 
+                f"""module load thermorawfileparser/1.4.3 && mono ThermoRawFileParser.exe
                 xic -i={rawfile_path} -j={xic_input_json} && module unload thermorawfileparser/1.4.3""",
             ],
             stdin=subprocess.PIPE,
@@ -249,16 +249,16 @@ def second_trfp_xics_mode(
         )
     except CalledProcessError:
         logging.info(
-            """TRFP execution via HPC slurm module failed --> Calling ThermoRawFileParser.exe directly 
+            """TRFP execution via HPC slurm module failed --> Calling ThermoRawFileParser.exe directly
             (expecting it in home folder)"""
         )
         # try local install
         try:
-            process = subprocess.run(
+            _ = subprocess.run(
                 [
                     "bash",
                     "-c",
-                    f"""mono ~/ThermoRawFileParser1.4.5/ThermoRawFileParser.exe 
+                    f"""mono ~/ThermoRawFileParser1.4.5/ThermoRawFileParser.exe
                     xic -i {rawfile_path} -j {xic_input_json}""",
                 ],
                 stdin=subprocess.PIPE,
@@ -277,10 +277,10 @@ def second_trfp_xics_mode(
     chromatograms['Content'] > list of dicts like the following:
 
         {'Meta':
-            {'MzStart': 377.5270677699096, 'MzEnd': 377.53084305946373, 'RtStart': 14.6846118442667, 
+            {'MzStart': 377.5270677699096, 'MzEnd': 377.53084305946373, 'RtStart': 14.6846118442667,
             'RtEnd': 15.0878532621333, 'Comment': '725_3'},
-            'RetentionTimes': [14.684611844266668, 14.718002039466667, 14.751485913066666, 14.784717992, 
-            14.819194054399999, 14.852729885333334, 14.885959831466666, 14.9191609616, 14.952982055733335, 
+            'RetentionTimes': [14.684611844266668, 14.718002039466667, 14.751485913066666, 14.784717992,
+            14.819194054399999, 14.852729885333334, 14.885959831466666, 14.9191609616, 14.952982055733335,
             14.986495130666666, 15.021114705333334, 15.055632289866667, 15.087853262133333],
             'Intensities': [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 41378.09765625]
         }
@@ -430,7 +430,7 @@ def extract_csd_of_1mq_file_per_raw(
     # modified from Gorshkov et al., 2024 extract_CSD_phospho.py main()
 
     # extract fixed modifications from summary.txt --> assumption: all raw files of a search share the same fixed mods
-    # TODO later: might want to differentiate raw files, look at commit 7bc647c90ce088ef38a5cecbd5f95a5585e9c222 
+    # TODO later: might want to differentiate raw files, look at commit 7bc647c90ce088ef38a5cecbd5f95a5585e9c222
     # (but needs some more work)
     summary = pd.read_csv(msms_file_path.parent / "summary.txt", sep="\t")
     fixed_mod_cols = [
@@ -452,12 +452,12 @@ def extract_csd_of_1mq_file_per_raw(
         features_path = base_path / f"{rf_name}.features.tsv"
         if not features_path.exists():
             logging.warning(
-                f"""biosaur2 features file not found for {rf_name}, 
+                f"""biosaur2 features file not found for {rf_name},
                 the rest of the steps will be skipped for this raw file"""
             )
             continue
 
-        # this is the processing result per raw file ("wide" format table w/ csd per feature group) 
+        # this is the processing result per raw file ("wide" format table w/ csd per feature group)
         # - check for its existence to optimize runtime
         csd_output = base_path / f"{rf_name}_csd_fg.parquet"  # save in a central place!
         if csd_output.exists() and not overwrite:
@@ -498,18 +498,16 @@ def extract_csd_of_1mq_file_per_raw(
         features["match_count"] = features["match"].str.count(";") + 1
         features.loc[features["match"] == "", "match_count"] = 0
         logging.info(
-            f"""{features.shape} | Found PFMs (= matches between biosaur2 features & parsed MQ-results): 
-            {Counter(features['match_count'])}  <-- displayed features counts are split 
+            f"""{features.shape} | Found PFMs (= matches between biosaur2 features & parsed MQ-results):
+            {Counter(features["match_count"])}  <-- displayed features counts are split
             by # of matches to unique peptide seq.)"""
         )
 
         logging.info("Grouping PFMs")
-        groupPFMs(
-            features
-        )  # modifies in-place --> removes features that couldn't be matched to a peptide seq., 
-        # groups features w/ matching mass & RT, removes the rest introduces unique feature_group_id column: 
+        groupPFMs(features)  # modifies in-place --> removes features that couldn't be matched to a peptide seq.,
+        # groups features w/ matching mass & RT, removes the rest introduces unique feature_group_id column:
         # each entry in the resulting table has a unique combo of feature_group_id + charge
-        # a unique peptide sequence (match) + charge combo can be assigned several feature_group_id's 
+        # a unique peptide sequence (match) + charge combo can be assigned several feature_group_id's
         # --> different RT ranges per creation
         # each feature_group_id (= each feature group) needs to have at least 1 pep. seq. assigned to it
 
@@ -552,10 +550,10 @@ def extract_csd_of_1mq_file_per_raw(
         )
 
         logging.info(
-            f"""biosaur2 features table w/ grouped PFMs, shape={features.shape}, 
-            # features assigned to a group={len(features[features.feature_group_id != -1])}, 
-            # unique feature_group_ids={len(features.feature_group_id.drop_duplicates())}, 
-            # # unique peptide seq (incl. mods)={len(features.match.drop_duplicates())}, 
+            f"""biosaur2 features table w/ grouped PFMs, shape={features.shape},
+            # features assigned to a group={len(features[features.feature_group_id != -1])},
+            # unique feature_group_ids={len(features.feature_group_id.drop_duplicates())},
+            # # unique peptide seq (incl. mods)={len(features.match.drop_duplicates())},
             # # of feature groups with peptide ID transfer={counter}"""
         )
 
@@ -564,7 +562,7 @@ def extract_csd_of_1mq_file_per_raw(
             continue
 
         if run_trfp_xic:
-            # TRFP can be run a second time - this time in XIC mode - on a query of rt start & end & masses, 
+            # TRFP can be run a second time - this time in XIC mode - on a query of rt start & end & masses,
             # build from features table
             mz_table = second_trfp_xics_mode(
                 features, rawfile_path, xic_input_json, xic_output_json, min_charge, max_charge
@@ -582,7 +580,7 @@ def extract_csd_of_1mq_file_per_raw(
         feature_out_df_filt["raw_file"] = rf_name
         feature_out_df_filt.to_parquet(id_features_output, index=False)
 
-        # transform feature-centric table /w separate CS to CSD format per feature_group_id ("wide" table), 
+        # transform feature-centric table /w separate CS to CSD format per feature_group_id ("wide" table),
         # using area as intensity measure - can have several occurences per modified_sequence!
         csd_table = pd.DataFrame(
             feature_out_df_filt.groupby("feature_group_id").apply(aggregate_csd).tolist()
