@@ -23,9 +23,9 @@ from subprocess import CalledProcessError
 import numpy as np
 import pandas as pd
 
-from .constants import PROTON
+from ..common.constants import PROTON
+from ..common.file_utils import find_raw_dir
 from .feature_matching import groupPFMs, matchPSM
-from .file_utils import find_raw_dir
 from .psm import read_MQ
 
 
