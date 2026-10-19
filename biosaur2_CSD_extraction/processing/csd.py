@@ -193,7 +193,9 @@ def second_trfp_xics_mode(
     # there can still be several entries for the same peptide seq., but then with diff. e.g. RT values each time
     # --> different starting points for subsequent TRFP XIC
     agg_feature_groups = (
-        features[features.feature_group_id != -1].groupby("feature_group_id").apply(extract_feature_properties)
+        features[features.feature_group_id != -1]
+        .groupby("feature_group_id")
+        .apply(extract_feature_properties, include_groups=False)
     )
     agg_feature_groups.index.names = ["feature_group_id", "proforma"]
     agg_feature_groups.reset_index(inplace=True)
@@ -277,12 +279,12 @@ def second_trfp_xics_mode(
     mz_table["intensity_lists"] = [cr["Intensities"] for cr in chromatograms["Content"]]
     mz_table["rt_lists"] = [cr["RetentionTimes"] for cr in chromatograms["Content"]]
     # reduce to those entries that contain a signal
-    mz_table = mz_table[~(mz_table.area.isna() | (mz_table.area == 0))]
+    mz_table = mz_table[~(mz_table.area.isna() | (mz_table.area == 0))].copy()
     # prepare some columns in preparation for later merging w/ TRFP results
     mz_table["source"] = "TRFP"
     mz_table["feature_group_id"] = mz_table["comment"].str.split("_", expand=True).iloc[:, 0]  # .astype(int)
     mz_table.insert(0, "feature_id", range(1, 1 + len(mz_table)))
-    mz_table.loc[:, "feature_id"] = mz_table.feature_id.astype(str)
+    mz_table["feature_id"] = mz_table["feature_id"].astype(str)
     mz_table["label"] = mz_table[["feature_group_id", "feature_id"]].agg("|".join, axis=1)
     mz_table["mz_rounded"] = mz_table["mz"].round(3)
     mz_table = mz_table.rename(
@@ -296,8 +298,8 @@ def second_trfp_xics_mode(
             "rt": "mean_rt_apex",
         }
     )
-    mz_table.loc[:, "charge"] = mz_table.charge.astype(str)
-    mz_table.loc[:, "mz_rounded"] = mz_table.mz_rounded.astype(str)
+    mz_table["charge"] = mz_table["charge"].astype(str)
+    mz_table["mz_rounded"] = mz_table["mz_rounded"].astype(str)
     mz_table["level1_TRFP"] = ""
     tmp_sideways_merge = (
         mz_table.reset_index()
@@ -323,7 +325,7 @@ def aggregate_csd(g) -> dict:
 
     Converts the long-format feature table (one row per charge state) into a
     dict where numeric charge states are keys and AUC areas are values, plus
-    metadata fields. Used with ``groupby(...).apply(aggregate_csd)`` to produce
+    metadata fields. Called per group of a ``groupby(...)`` to produce
     the final CSD table.
 
     Adjusted from Gorshkov et al., 2024.
@@ -515,12 +517,12 @@ def extract_csd_of_1mq_file_per_raw(
             ((features.match_count == 0) & (features.feature_group_id != -1)),
             "level2_biosaur",
         ] = "x"
-        features.loc[:, "feature_group_id"] = features.feature_group_id.astype(str)
-        features.loc[:, "feature_id"] = features.feature_id.astype(str)
+        features["feature_group_id"] = features["feature_group_id"].astype(str)
+        features["feature_id"] = features["feature_id"].astype(str)
         features["label"] = features[["feature_group_id", "feature_id", "level1_biosaur"]].agg("|".join, axis=1)
         features["mz_rounded"] = features["mz"].round(3)
-        features.loc[:, "charge"] = features.charge.astype(str)
-        features.loc[:, "mz_rounded"] = features.mz_rounded.astype(str)
+        features["charge"] = features["charge"].astype(str)
+        features["mz_rounded"] = features["mz_rounded"].astype(str)
         features["datasource_featureID_z_mz"] = features[["source", "label", "charge", "mz_rounded"]].agg(
             "_".join, axis=1
         )
@@ -560,14 +562,14 @@ def extract_csd_of_1mq_file_per_raw(
             feature_out_df = features
 
         # reduce to those entries w/ identification
-        feature_out_df_filt = feature_out_df[feature_out_df.modified_sequence.str.len() > 0]
+        feature_out_df_filt = feature_out_df[feature_out_df.modified_sequence.str.len() > 0].copy()
         feature_out_df_filt["raw_file"] = rf_name
         feature_out_df_filt.to_parquet(id_features_output, index=False)
 
         # transform feature-centric table /w separate CS to CSD format per feature_group_id ("wide" table),
         # using area as intensity measure - can have several occurences per modified_sequence!
         csd_table = pd.DataFrame(
-            feature_out_df_filt.groupby("feature_group_id").apply(aggregate_csd).tolist()
+            [aggregate_csd(g) for _, g in feature_out_df_filt.groupby("feature_group_id")]
         )  # basically a pivot transformation, bringing charges into wide format
         csd_table.rename(
             columns={k: v for k, v in zip(csd_table.columns, csd_table.columns.astype(str))},
