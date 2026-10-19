@@ -13,6 +13,7 @@ Core logic taken from / adjusted from Gorshkov et al., 2024.
 """
 
 import json
+import logging
 import subprocess
 from ast import literal_eval
 from collections import Counter
@@ -564,7 +565,10 @@ def extract_csd_of_1mq_file_per_raw(
         # reduce to those entries w/ identification
         feature_out_df_filt = feature_out_df[feature_out_df.modified_sequence.str.len() > 0].copy()
         feature_out_df_filt["raw_file"] = rf_name
-        feature_out_df_filt.to_parquet(id_features_output, index=False)
+        if logger.isEnabledFor(logging.DEBUG):
+            # intermediate output, only written for debugging (-vv)
+            feature_out_df_filt.to_parquet(id_features_output, index=False)
+            logger.debug(f"{rf_name}: wrote identified features to {id_features_output}")
 
         # transform feature-centric table /w separate CS to CSD format per feature_group_id ("wide" table),
         # using area as intensity measure - can have several occurences per modified_sequence!
