@@ -40,6 +40,8 @@ echo "start job"
 # 1. ThermoRawFileParser mzml creation
 # 2. biosaur2 MS1 feature extraction
 # 3. perform feature grouping, build CSD vector per sequence & raw file
+#    (there might be > 1 feature group & thus CSD vector per sequence & raw file)
+# DON'T run TRFP XIC
 # mode: overwrite existing files
 # min & max charge default values (1 & 6)
 

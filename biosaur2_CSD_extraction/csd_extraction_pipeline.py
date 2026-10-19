@@ -36,15 +36,20 @@ Authors:
 """
 
 import argparse
-import logging
 import subprocess
 import sys
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from functools import partial
 from pathlib import Path
 from subprocess import CalledProcessError
 
-from biosaur2_CSD_extraction.common import find_filepaths
+from biosaur2_CSD_extraction.common import (
+    VERBOSE,
+    find_filepaths,
+    logger,
+    setup_logging,
+    verbosity_to_level,
+)
 from biosaur2_CSD_extraction.external_tools import extract_biosaur2_features, raw_to_mzml
 from biosaur2_CSD_extraction.processing import extract_csd_of_1mq_file_per_raw
 
@@ -52,6 +57,40 @@ from biosaur2_CSD_extraction.processing import extract_csd_of_1mq_file_per_raw
 _pkg_root = Path(__file__).resolve().parent.parent
 if str(_pkg_root) not in sys.path:
     sys.path.insert(0, str(_pkg_root))
+
+
+def _run_parallel(fn, items: list, stage: str, log_level: int) -> int:
+    """Apply *fn* to every item in a process pool and log the outcome per item.
+
+    Exceptions raised in a worker are logged as warnings (with the offending item) instead of being silently
+    dropped, and do not stop the remaining items.
+
+    Args:
+        fn: Callable taking a single item (use :func:`functools.partial` for further arguments).
+        items: Items to process, usually file paths.
+        stage: Short name of the pipeline stage, used as log prefix.
+        log_level: Logging level passed to :func:`setup_logging` in each worker process.
+
+    Returns:
+        Number of items for which *fn* failed.
+    """
+    logger.info(f"[{stage}] {len(items)} files to process")
+    if not items:
+        return 0
+
+    n_failed = 0
+    with ProcessPoolExecutor(initializer=setup_logging, initargs=(log_level,)) as executor:
+        futures = {executor.submit(fn, item): item for item in items}
+        for future in as_completed(futures):
+            exc = future.exception()
+            if exc is None:
+                logger.info(f"[{stage}] done: {futures[future]}")
+            else:
+                n_failed += 1
+                logger.warning(f"[{stage}] failed: {futures[future]} ({type(exc).__name__}: {exc})")
+
+    logger.info(f"[{stage}] finished: {len(items) - n_failed} succeeded, {n_failed} failed")
+    return n_failed
 
 
 def runner(args: argparse.Namespace):
@@ -68,50 +107,59 @@ def runner(args: argparse.Namespace):
     min_charge = args.min_charge
     max_charge = args.max_charge
 
+    log_level = logger.getEffectiveLevel()  # worker processes need to be set up with the same level
+    n_failed = 0
+
     # optionally run ThermoRawFileParser
     # ----------------------------------
     if run_trfp:
-        logging.info("transform raw to mzML files - this uses the ThermoRawFileParser module on the HPC cluster!")
+        logger.info("transform raw to mzML files - this uses the ThermoRawFileParser module on the HPC cluster!")
 
         rawfile_paths = find_filepaths(root_dir, ".raw")
-        logging.info(f"first 2 files to be processed: {rawfile_paths[:2]}")
+        logger.info(f"found {len(rawfile_paths)} raw files")
 
         if not overwrite:
             # only run for files that don't already have the output
+            n_found = len(rawfile_paths)
             rawfile_paths = [raw_path for raw_path in rawfile_paths if not raw_path.with_suffix(".mzML").exists()]
+            logger.log(VERBOSE, f"skipping {n_found - len(rawfile_paths)} raw files with existing mzML output")
+        logger.log(VERBOSE, f"first 2 files to be processed: {rawfile_paths[:2]}")
 
-        with ProcessPoolExecutor() as executor:
-            executor.map(raw_to_mzml, rawfile_paths)
+        n_failed += _run_parallel(raw_to_mzml, rawfile_paths, "TRFP", log_level)
 
     # optionally run biosaur2
     # -----------------------
     if run_bs:
-        logging.info("extract features from mzML files using biosaur2")
+        logger.info("extract features from mzML files using biosaur2")
 
         mzml_file_paths = find_filepaths(root_dir, ".mzML")
-        logging.info(f"first 2 files to be processed: {mzml_file_paths[:2]}")
+        logger.info(f"found {len(mzml_file_paths)} mzML files")
 
         if not overwrite:
             # only run for files that don't already have the output
+            n_found = len(mzml_file_paths)
             mzml_file_paths = [
                 mzml_path for mzml_path in mzml_file_paths if not mzml_path.with_suffix(".features.tsv").exists()
             ]
+            logger.log(VERBOSE, f"skipping {n_found - len(mzml_file_paths)} mzML files with existing feature tables")
+        logger.log(VERBOSE, f"first 2 files to be processed: {mzml_file_paths[:2]}")
 
         # check if biosaur2 is installed by calling its help page
         try:
             subprocess.run(
                 ["biosaur2", "-h"],
                 check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
             )
         except (CalledProcessError, FileNotFoundError) as e:
-            logging.warning(
+            logger.error(
                 f"biosaur2 is not installed in your conda environment. Do so by running: `pip install biosaur2`\n{e}"
             )
             sys.exit(1)  # exiting with a non zero value for returning from an error
 
         extract_bs_fn = partial(extract_biosaur2_features, min_charge=min_charge, max_charge=max_charge)
-        with ProcessPoolExecutor() as executor:
-            executor.map(extract_bs_fn, mzml_file_paths)
+        n_failed += _run_parallel(extract_bs_fn, mzml_file_paths, "biosaur2", log_level)
 
     # do CSD extraction
     # -----------------
@@ -119,14 +167,15 @@ def runner(args: argparse.Namespace):
     # occurences per modified sequence!
     # NO aggregation across raw files!
 
-    logging.info("extract CSDs")
+    logger.info("extract CSDs")
 
     # get all MQ msms.txt file paths
     msms_files = find_filepaths(root_dir, "msms.txt")
 
     # removes non-"msms.txt" files (like aifMsms.txt or .msms.txt) from the list
     msms_files = [ms_path for ms_path in msms_files if ms_path.name == "msms.txt"]
-    logging.info(f"first 2 files to be processed: {msms_files[:2]}")
+    logger.info(f"found {len(msms_files)} msms.txt files")
+    logger.log(VERBOSE, f"first 2 files to be processed: {msms_files[:2]}")
 
     # run CSD extraction per msms.txt file
     extract_csd_fn = partial(
@@ -136,8 +185,12 @@ def runner(args: argparse.Namespace):
         min_charge=min_charge,
         max_charge=max_charge,
     )
-    with ProcessPoolExecutor() as executor:
-        executor.map(extract_csd_fn, msms_files)
+    n_failed += _run_parallel(extract_csd_fn, msms_files, "CSD", log_level)
+
+    if n_failed:
+        logger.warning(f"pipeline finished, but {n_failed} task(s) failed - see warnings above")
+    else:
+        logger.info("pipeline finished")
 
 
 if __name__ == "__main__":
@@ -174,7 +227,7 @@ if __name__ == "__main__":
         "-x",
         "--run_trfp_xic",
         help="flag to run TRFP a second time, this time in xic mode, based on the biosaur2 features "
-        "to extract more XICs from raw data - contains no QC criteria!",
+        "to extract more XICs from raw data - contains no QC criteria! Usually NOT done.",
         action="store_true",  # stores the value True to the variable run_trfp_xic if -x is an CL argument
     )
 
@@ -198,9 +251,24 @@ if __name__ == "__main__":
         default=6,
     )
 
-    # TODO add optional parameter verbose (w/ default value)
+    verbosity = parser.add_mutually_exclusive_group()
+    verbosity.add_argument(
+        "-v",
+        "--verbose",
+        help="increase output verbosity: -v adds per-file details (statistics, counts), -vv adds debug output "
+        "(intermediate values, table dumps). Default: run-level progress & per-file outcome",
+        action="count",
+        default=0,
+    )
+    verbosity.add_argument(
+        "-q",
+        "--quiet",
+        help="only show warnings & errors",
+        action="store_true",
+    )
 
     args = parser.parse_args()
-    logging.info(f"all passed arguments: {args}")
+    setup_logging(verbosity_to_level(args.verbose, args.quiet))
+    logger.info(f"all passed arguments: {args}")
 
     runner(args)

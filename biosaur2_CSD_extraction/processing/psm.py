@@ -7,7 +7,6 @@ theoretical masses for the uncalibrated ppm shift stored in evidence.txt.
 Core logic adjusted from Gorshkov et al., 2024.
 """
 
-import logging
 import re
 from pathlib import Path
 
@@ -16,7 +15,7 @@ import pandas as pd
 from psm_utils.io import read_file
 from psm_utils.psm import PSM
 
-from ..common import logger, modification_mapping
+from ..common import VERBOSE, logger, modification_mapping
 
 
 def compute_monoisotopic_mass(modified_sequence: str) -> float:
@@ -185,12 +184,12 @@ def read_MQ(
         DataFrame of high-quality PSMs with one row per spectrum, including
         ``proforma``, ``mass``, ``charge``, ``rt``, and ``ppm_shift`` columns.
     """
-    logging.info(f"Reading PSMs from {msms_file}.")
+    logger.log(VERBOSE, f"Reading PSMs from {msms_file}")
     psms = read_file(str(msms_file))
 
-    logging.info("creating psms worked.")
+    logger.debug(f"parsed {len(psms)} PSMs with psm_utils")
     psm_frame = pd.DataFrame([mq_to_dict(psm) for psm in psms])
-    logger.info(psm_frame, extra={"header": f"psm_frame (parsed MQ output), shape={psm_frame.shape}"})
+    logger.debug(psm_frame, extra={"header": f"psm_frame (parsed MQ output), shape={psm_frame.shape}"})
 
     psms.rename_modifications(modification_mapping)
 
@@ -201,7 +200,7 @@ def read_MQ(
     psms.add_fixed_modifications(fixed_mod_tuples)
     psms.apply_fixed_modifications()
 
-    logging.info("Converting to DataFrame.")
+    logger.debug("Applying modifications & converting to DataFrame")
     psm_frame = pd.DataFrame([mq_to_dict(psm) for psm in psms])
     psm_frame["proforma"] = psm_frame["proforma"].str.replace(
         "-[", "[", regex=False
@@ -213,7 +212,7 @@ def read_MQ(
         compute_monoisotopic_mass
     )  # done here w/ Method by Noah, cause value of psm_utils didn't cover mods in same way (?)
 
-    logging.info(f"Read {psm_frame.shape[0]} PSMs")
+    logger.log(VERBOSE, f"Read {psm_frame.shape[0]} PSMs")
 
     # correcting masses to match non calibrated features
     evidence = pd.read_csv(msms_file.parent / "evidence.txt", sep="\t", index_col="id", low_memory=False)
@@ -225,7 +224,7 @@ def read_MQ(
     ppm_shift = np.nan_to_num(ppm_shift, np.nanmedian(ppm_shift))
     psm_frame["ppm_shift"] = ppm_shift  # added by Noah
     psm_frame["mass"] = psm_frame["theor_mass"] * (1 + psm_frame["ppm_shift"] * 1e-6)
-    logging.info(f"Median mass shift: {np.median(ppm_shift):.3f} ppm")
+    logger.log(VERBOSE, f"Median mass shift: {np.median(ppm_shift):.3f} ppm")
 
     # high quality index
     hq = np.logical_and(
@@ -233,6 +232,6 @@ def read_MQ(
         ~psm_frame["decoy"],  # filter for andromeda score >= 70 & not being a decoy
     )
 
-    logging.info(f"{hq.sum()} PSMs pass the quality filter")
+    logger.log(VERBOSE, f"{hq.sum()} of {len(hq)} PSMs pass the quality filter")
 
     return psm_frame[hq].copy()

@@ -9,12 +9,10 @@ representing a single peptide species detected across multiple charge states.
 Core logic adjusted from Gorshkov et al., 2024.
 """
 
-import logging
-
 import numpy as np
 import pandas as pd
 
-from ..common import index_max, logger, mzTol
+from ..common import VERBOSE, index_max, logger, mzTol
 
 
 def matching_idx(
@@ -106,7 +104,7 @@ def matchPSM(psm, features, faims_mode=False):
         se_charge="charge",
     )
     if sum(match_index) > 1:
-        logging.warning("Warning: multiple PSM match\n")
+        logger.debug(f"PSM {psm['proforma']} matches {sum(match_index)} features")
         # TODO add proper handling!
         # FIXME
 
@@ -192,11 +190,11 @@ def groupPFMs(features, faims_mode=False):
                 occupied_feature_group_id = np.unique(features.loc[group_ind[occupied], "feature_group_id"])
                 if len(occupied_feature_group_id) > 1:
                     # due to the curr. feature, 2 previously separate feature groups are combined
-                    logging.warning(
-                        f"""WARNING several putative feature groups observed for feature {index};
+                    logger.debug(
+                        f"""several putative feature groups observed for feature {index};
                         candidate IDS: {group_ind}; feature_group_ids: {occupied_feature_group_id}"""
                     )
-                    logging.info("Finding group with the smallest mass difference:")
+                    logger.debug("Finding group with the smallest mass difference:")
                     # assign feature to the more fitting feature group
                     best_delta = features.at[index, "massCalib"] * mzTol
                     best_feature_group_id = -1
@@ -209,7 +207,7 @@ def groupPFMs(features, faims_mode=False):
                             best_feature_group_id = i
                             best_delta = delta
 
-                    logging.info(
+                    logger.debug(
                         f"""Best feature_group_id: {best_feature_group_id}; w/ best mast delta of: {best_delta} |
                         feature {index} now assigned there"""
                     )
@@ -227,7 +225,7 @@ def groupPFMs(features, faims_mode=False):
     # features that don't fit into any group (mass or RT are off), are dropped
     # <-- TODO reconsider in future, how to use more features!
 
-    logging.info("Solving multiple assignements if needed")
+    logger.debug("Resolving duplicate charge states within feature groups")
     features_mapped = features.drop(features.index[features["feature_group_id"] == -1], axis=0)
     # try solving multiple assignment cases (in quite a simple way)
     # also getting some stats
@@ -242,8 +240,8 @@ def groupPFMs(features, faims_mode=False):
             # more than one double assignment per feature group
             if not np.all(candidates[candidates["charge"] != z].groupby("charge").count()["massCalib"] == 1):
                 counts["Multicase"] += 1
-                logging.warning("WARNING several charge states occur multiple times per feature group:")
-                logger.info(candidates)
+                logger.debug("several charge states occur multiple times per feature group:")
+                logger.debug(candidates)
 
             scans = group["mono_hills_scan_lists"].str.slice(1, -1).apply(np.fromstring, sep=",")
             sorted_index = (scans.apply(np.min).sort_values()).index
@@ -257,10 +255,10 @@ def groupPFMs(features, faims_mode=False):
                 features_mapped.loc[remove, "charge"] = 0
             else:
                 counts["Disjoint"] += 1
-                logging.warning(f"WARNING Disjoint features_mapped:\n{candidates}")
+                logger.debug(f"Disjoint features in feature group {gid[0]}:\n{candidates}")
                 # mark all as suspicious
                 features_mapped.loc[group.index, "charge"] = 0
 
     # drop unneeded & suspicious features
     features.drop(features_mapped.index[features_mapped["charge"] == 0], inplace=True)
-    logging.info(f"Solving done:\n{counts}")
+    logger.log(VERBOSE, f"Resolving duplicate charge states done: {counts}")

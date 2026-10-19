@@ -13,7 +13,6 @@ Core logic taken from / adjusted from Gorshkov et al., 2024.
 """
 
 import json
-import logging
 import subprocess
 from ast import literal_eval
 from collections import Counter
@@ -23,7 +22,7 @@ from subprocess import CalledProcessError
 import numpy as np
 import pandas as pd
 
-from ..common import PROTON, find_raw_dir
+from ..common import PROTON, VERBOSE, find_raw_dir, logger
 from .feature_matching import groupPFMs, matchPSM
 from .psm import read_MQ
 
@@ -214,9 +213,10 @@ def second_trfp_xics_mode(
     mz_table["comment"] = (
         mz_table.index
     )  # this is the feature_group_id, based on which the calc. was started & the charge
-    logging.info(
+    logger.log(
+        VERBOSE,
         f"""mz_table (agg. PFM groups w/ all hypothetical CS + m/zs) | all calc. m/z: {mz_table_raw.shape},
-        reduced to measured m/z range: {mz_table.shape} | total # PFM groups: {agg_feature_groups.shape[0]}"""
+        reduced to measured m/z range: {mz_table.shape} | total # PFM groups: {agg_feature_groups.shape[0]}""",
     )
 
     # TRFP searches based on mz (w/ a tolerance of 5ppm) & rt_start & rt_end
@@ -233,7 +233,7 @@ def second_trfp_xics_mode(
     # writes to the input directory.
     try:
         # try HPC slurm module
-        logging.info(f"Using TRFP to extract data for {mz_table.shape[0]} candidate XICs")
+        logger.log(VERBOSE, f"Using TRFP to extract data for {mz_table.shape[0]} candidate XICs")
         _ = subprocess.run(
             [
                 "bash",
@@ -247,9 +247,10 @@ def second_trfp_xics_mode(
             check=True,
         )
     except CalledProcessError:
-        logging.info(
+        logger.log(
+            VERBOSE,
             """TRFP execution via HPC slurm module failed --> Calling ThermoRawFileParser.exe directly
-            (expecting it in home folder)"""
+            (expecting it in home folder)""",
         )
         # try local install
         try:
@@ -266,7 +267,7 @@ def second_trfp_xics_mode(
                 check=True,
             )
         except CalledProcessError as ex:
-            logging.warning(f"TRFP execution via ~/ThermoRawFileParser1.4.5/ThermoRawFileParser.exe also failed.\n{ex}")
+            logger.error(f"TRFP execution via ~/ThermoRawFileParser1.4.5/ThermoRawFileParser.exe also failed.\n{ex}")
             raise Exception("TRFP XIC extraction failed")
 
     # reading TRFP xic output
@@ -289,7 +290,7 @@ def second_trfp_xics_mode(
 
     # integrity check
     if not np.all(mz_table["comment"] == [cr["Meta"]["Comment"] for cr in chromatograms["Content"]]):
-        logging.critical("Misalignment between XICs and mz_table!")
+        logger.critical("Misalignment between XICs and mz_table!")
         raise Exception("Misalignment; processing failed")
     # calculating areas - the following 2 operations ASSUME the ORDER is PRESERVED
     mz_table["area"] = [
@@ -335,7 +336,7 @@ def second_trfp_xics_mode(
     mz_table.loc[(mz_table.level1_TRFP != "x"), "level2_TRFP"] = "x"
     mz_table["datasource_featureID_z_mz"] = mz_table[["source", "label", "charge", "mz_rounded"]].agg("_".join, axis=1)
 
-    logging.info(f"Retrieved MS1 TRFP XICs: {mz_table.shape}")
+    logger.log(VERBOSE, f"Retrieved MS1 TRFP XICs: {mz_table.shape}")
     return mz_table
 
 
@@ -440,17 +441,19 @@ def extract_csd_of_1mq_file_per_raw(
         for col in fixed_mod_cols:
             fixed_mods.extend(list(set(summary[col].dropna().values)))
 
+    logger.debug(f"fixed modifications: {fixed_mods}")
     psm_frame = read_MQ(msms_file_path, fixed_mods)
 
     # iterate over all rawfiles in the msms.txt
     for rf_name, psms in psm_frame.groupby("run"):
         # prepare all the needed paths here
         # the dir where the raw file(s) lie is the base_path variable, this dir will then hold all intermediate files
+        logger.info(f"{rf_name}: processing {psms.shape[0]} PSMs")
         rawfile_path, base_path = find_raw_dir(msms_file_path, rf_name)
 
         features_path = base_path / f"{rf_name}.features.tsv"
         if not features_path.exists():
-            logging.warning(
+            logger.warning(
                 f"""biosaur2 features file not found for {rf_name},
                 the rest of the steps will be skipped for this raw file"""
             )
@@ -460,7 +463,7 @@ def extract_csd_of_1mq_file_per_raw(
         # - check for its existence to optimize runtime
         csd_output = base_path / f"{rf_name}_csd_fg.parquet"  # save in a central place!
         if csd_output.exists() and not overwrite:
-            logging.info(f"{csd_output} file already exists, moving on to the next raw file")
+            logger.info(f"{csd_output} file already exists, moving on to the next raw file")
             continue
 
         id_features_output = base_path / f"{rf_name}_identified_features_biosaur.parquet"
@@ -477,9 +480,9 @@ def extract_csd_of_1mq_file_per_raw(
                 "mono_hills_intensity_list": literal_eval
             },  # parse the content of these columns to lists - are otherwise a string
         )
-        logging.info(f"Read {features.shape[0]} features")
+        logger.log(VERBOSE, f"Read {features.shape[0]} features")
 
-        logging.info(f"Mapping {psms.shape[0]} MQ-PSMs to biosaur2 features")
+        logger.log(VERBOSE, f"Mapping {psms.shape[0]} MQ-PSMs to biosaur2 features")
         features.insert(
             0, "feature_id", range(1, 1 + len(features))
         )  # unique identifier for each biosaur2 feature (added by Ayla)
@@ -496,13 +499,14 @@ def extract_csd_of_1mq_file_per_raw(
         features["andromeda_score"] = features["andromeda_score"].apply(lambda s: set(s.strip(";").split(";")))
         features["match_count"] = features["match"].str.count(";") + 1
         features.loc[features["match"] == "", "match_count"] = 0
-        logging.info(
+        logger.log(
+            VERBOSE,
             f"""{features.shape} | Found PFMs (= matches between biosaur2 features & parsed MQ-results):
             {Counter(features["match_count"])}  <-- displayed features counts are split
-            by # of matches to unique peptide seq.)"""
+            by # of matches to unique peptide seq.)""",
         )
 
-        logging.info("Grouping PFMs")
+        logger.debug("Grouping PFMs")
         groupPFMs(features)  # modifies in-place --> removes features that couldn't be matched to a peptide seq.,
         # groups features w/ matching mass & RT, removes the rest introduces unique feature_group_id column:
         # each entry in the resulting table has a unique combo of feature_group_id + charge
@@ -548,16 +552,17 @@ def extract_csd_of_1mq_file_per_raw(
             axis=1,
         )
 
-        logging.info(
+        logger.log(
+            VERBOSE,
             f"""biosaur2 features table w/ grouped PFMs, shape={features.shape},
             # features assigned to a group={len(features[features.feature_group_id != -1])},
             # unique feature_group_ids={len(features.feature_group_id.drop_duplicates())},
             # # unique peptide seq (incl. mods)={len(features.match.drop_duplicates())},
-            # # of feature groups with peptide ID transfer={counter}"""
+            # # of feature groups with peptide ID transfer={counter}""",
         )
 
         if features.shape[0] == 0:
-            logging.warning(f"{rf_name} - no features left after grouping, the rest will be skipped")
+            logger.warning(f"{rf_name} - no features left after grouping, the rest will be skipped")
             continue
 
         if run_trfp_xic:
@@ -592,5 +597,6 @@ def extract_csd_of_1mq_file_per_raw(
         csd_table.to_parquet(
             csd_output, index=False
         )  # save the CSD per feature groups - not yet aggregated to peptides & with abs. intensity values
+        logger.log(VERBOSE, f"{rf_name}: wrote {csd_table.shape[0]} feature groups to {csd_output}")
 
-    logging.info(f"CSD processing of all raw files of {msms_file_path} completed")
+    logger.info(f"CSD processing of all raw files of {msms_file_path} completed")

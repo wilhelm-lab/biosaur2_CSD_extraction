@@ -70,10 +70,51 @@ class DataFrameFormatter(logging.Formatter):
         return super().format(record)
 
 
+# Verbosity levels (lower number = more output):
+#   WARNING (30)  -q          only problems
+#   INFO    (20)  (default)   run-level progress & per-file outcome
+#   VERBOSE (15)  -v          per-file statistics & details
+#   DEBUG   (10)  -vv         intermediate values, DataFrame dumps
+VERBOSE = 15
+logging.addLevelName(VERBOSE, "VERBOSE")
+
 formatter = DataFrameFormatter("%(asctime)s %(levelname)-8s %(message)s", n_rows=15)
 
-logger = logging.getLogger()
-logger.setLevel(logging.INFO)
-ch = logging.StreamHandler()
-ch.setFormatter(formatter)
-logger.addHandler(ch)
+# dedicated package logger (not the root logger), so that -vv doesn't also switch on debug output of third-party libs
+logger = logging.getLogger("biosaur2_CSD_extraction")
+logger.propagate = False
+
+
+def verbosity_to_level(verbose: int = 0, quiet: bool = False) -> int:
+    """Translate the commandline verbosity flags to a ``logging`` level.
+
+    Args:
+        verbose: Number of ``-v`` flags (0 = default, 1 = VERBOSE, >= 2 = DEBUG).
+        quiet: If ``True`` (``-q``), only warnings and errors are shown. Takes precedence over *verbose*.
+
+    Returns:
+        The logging level to pass to :func:`setup_logging`.
+    """
+    if quiet:
+        return logging.WARNING
+    if verbose <= 0:
+        return logging.INFO
+    if verbose == 1:
+        return VERBOSE
+    return logging.DEBUG
+
+
+def setup_logging(level: int = logging.INFO) -> None:
+    """Set the level of the package logger and attach the console handler (idempotent).
+
+    Must also be called in worker processes (e.g. as ``ProcessPoolExecutor`` initializer), because with the
+    ``spawn`` start method they do not inherit the logging configuration of the parent process.
+
+    Args:
+        level: Logging level, e.g. from :func:`verbosity_to_level`.
+    """
+    logger.setLevel(level)
+    if not logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(formatter)
+        logger.addHandler(handler)

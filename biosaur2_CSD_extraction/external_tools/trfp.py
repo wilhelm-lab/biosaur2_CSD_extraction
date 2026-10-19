@@ -4,11 +4,12 @@ TRFP is invoked via the HPC SLURM module system where available; otherwise a
 local installation at ``~/ThermoRawFileParser1.4.5/`` is used as a fallback.
 """
 
-import logging
 import subprocess
 import sys
 from pathlib import Path
 from subprocess import CalledProcessError
+
+from ..common import VERBOSE, logger
 
 
 def raw_to_mzml(rawfile_path: Path):
@@ -27,6 +28,8 @@ def raw_to_mzml(rawfile_path: Path):
         Ayla Schröder
         Noah Nußbaumer
     """
+
+    logger.log(VERBOSE, f"TRFP: converting {rawfile_path} to mzML")
 
     # -i defines raw file
     # -L defines MS1-level
@@ -56,9 +59,10 @@ def raw_to_mzml(rawfile_path: Path):
             check=True,
         )
     except CalledProcessError as e:
-        logging.warning(
+        logger.log(
+            VERBOSE,
             f"""TRFP execution via HPC slurm module failed.\n{e}\n --> Calling ThermoRawFileParser.exe directly
-            (expecting it in home folder)"""
+            (expecting it in home folder)""",
         )
         try:
             process = subprocess.run(
@@ -68,12 +72,12 @@ def raw_to_mzml(rawfile_path: Path):
                 stderr=subprocess.PIPE,
             )
         except CalledProcessError as e:  # TODO find proper Exception
-            logging.warning(f"TRFP execution via ~/ThermoRawFileParser1.4.5/ThermoRawFileParser.exe failed.\n{e}")
+            logger.error(f"TRFP execution via ~/ThermoRawFileParser1.4.5/ThermoRawFileParser.exe failed.\n{e}")
             sys.exit(1)  # exiting with a non zero value for returning from an error
 
     std_out = process.stdout.decode("utf-8")
-    logging.info(std_out)
+    logger.debug(std_out)
 
     if process.returncode != 0:
         std_err = process.stderr.decode("utf-8")
-        logging.warning(std_err)
+        logger.warning(f"TRFP returned a non-zero exit code for {rawfile_path}:\n{std_err}")

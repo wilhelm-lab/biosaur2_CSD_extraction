@@ -3,9 +3,10 @@
 Author: Ayla Schröder
 """
 
-import logging
 from pathlib import Path
 from typing import Tuple
+
+from .constants import logger
 
 
 def find_filepaths(root_dir: Path, file_end: str, case_insensitive: bool = True) -> list:
@@ -30,7 +31,7 @@ def find_filepaths(root_dir: Path, file_end: str, case_insensitive: bool = True)
     files = []
 
     if not root_dir.exists():
-        logging.warning(f"{root_dir} is not a valid directory.")
+        logger.warning(f"{root_dir} is not a valid directory.")
         return files
 
     for dirpath, _, filenames in root_dir.walk(on_error=print):
@@ -40,6 +41,7 @@ def find_filepaths(root_dir: Path, file_end: str, case_insensitive: bool = True)
             elif filename.endswith(file_end):
                 files.append(dirpath / filename)
 
+    logger.debug(f"found {len(files)} files ending in '{file_end}' under {root_dir}")
     return files
 
 
@@ -82,7 +84,7 @@ def find_raw_dir(msms_file_path: Path, rf_name: str) -> Tuple[Path, Path]:
             break
 
     if not rawfile_path.exists():
-        logging.info(f"Could not find rawfile {rf_name} in {msms_file_path} or up to 2 levels up, skipping rawfile")
+        logger.warning(f"Could not find rawfile {rf_name} in {msms_file_path} or up to 2 levels up, skipping rawfile")
         return None, None
 
     base_path = rawfile_path.parent

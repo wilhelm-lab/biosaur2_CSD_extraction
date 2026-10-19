@@ -5,12 +5,13 @@ derived automatically from the gradient length via a linear regression
 calibrated empirically on reference datasets.
 """
 
-import logging
 import math
 import subprocess
 from pathlib import Path
 
 from pyteomics import mzml
+
+from ..common import VERBOSE, logger
 
 
 def get_max_retention_time(mzml_path: str) -> int:
@@ -56,7 +57,9 @@ def get_minlh(mzML_path: str) -> int:
     max_rt = get_max_retention_time(mzML_path)
     # according to linear regression of points in readme
     # yields good values empirically
-    return math.ceil(0.075 * max_rt + 0.5)
+    minlh = math.ceil(0.075 * max_rt + 0.5)
+    logger.debug(f"max. retention time {max_rt:.1f} min --> minlh={minlh}")
+    return minlh
 
 
 def extract_biosaur2_features(mzML_path: Path, min_charge: int, max_charge: int):
@@ -84,6 +87,10 @@ def extract_biosaur2_features(mzML_path: Path, min_charge: int, max_charge: int)
     # -minmz : Minimal m/z value for peaks extracted from the mzML file. Default = 350
     # -maxmz : Maximal m/z value for peaks extracted from the mzML file. Default = 1500
     minlh = get_minlh(str(mzML_path))  # Pyteomics can't handle Path!!
+    logger.log(
+        VERBOSE,
+        f"biosaur2: extracting features from {mzML_path} (minlh={minlh}, charges {min_charge}-{max_charge})",
+    )
 
     cmd = [
         "biosaur2",
@@ -97,8 +104,8 @@ def extract_biosaur2_features(mzML_path: Path, min_charge: int, max_charge: int)
     ]
     process = subprocess.run(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     std_out = process.stdout.decode("utf-8")
-    logging.info(std_out)
+    logger.debug(std_out)
 
     if process.returncode != 0:
         std_err = process.stderr.decode("utf-8")
-        logging.warning(std_err)
+        logger.warning(f"biosaur2 returned a non-zero exit code for {mzML_path}:\n{std_err}")
