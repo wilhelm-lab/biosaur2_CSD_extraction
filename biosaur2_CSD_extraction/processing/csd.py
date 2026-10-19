@@ -24,6 +24,7 @@ import numpy as np
 import pandas as pd
 
 from ..common import PROTON, VERBOSE, find_raw_dir, logger
+from .annotation import number_of_basic_sites, peptide_length_unimod, select_best_csd_per_sequence
 from .feature_matching import groupPFMs, matchPSM
 from .psm import read_MQ
 
@@ -425,6 +426,10 @@ def extract_csd_of_1mq_file_per_raw(
     logger.debug(f"fixed modifications: {fixed_mods}")
     psm_frame = read_MQ(msms_file_path, fixed_mods)
 
+    one_csd_df_per_raw_n_seq = []
+    # charge state columns of the CSD vectors, derived from the requested charge range
+    charge_cols = [str(z) for z in range(min_charge, max_charge + 1)]
+
     # iterate over all rawfiles in the msms.txt
     for rf_name, psms in psm_frame.groupby("run"):
         # prepare all the needed paths here
@@ -446,7 +451,10 @@ def extract_csd_of_1mq_file_per_raw(
         # - check for its existence to optimize runtime
         csd_output = base_path / f"{rf_name}_csd_fg.parquet"  # save in a central place!
         if csd_output.exists() and not overwrite:
-            logger.info(f"{csd_output} file already exists, moving on to the next raw file")
+            logger.info(f"{csd_output} file already exists, reusing it for the combined output")
+            selected_df = select_best_csd_per_sequence(pd.read_parquet(csd_output), charge_cols)
+            if not selected_df.empty:
+                one_csd_df_per_raw_n_seq.append(selected_df)
             continue
 
         id_features_output = base_path / f"{rf_name}_identified_features_biosaur.parquet"
@@ -585,4 +593,29 @@ def extract_csd_of_1mq_file_per_raw(
         )  # save the CSD per feature groups - not yet aggregated to peptides & with abs. intensity values
         logger.log(VERBOSE, f"{rf_name}: wrote {csd_table.shape[0]} feature groups to {csd_output}")
 
+        # annotate & create reduced version w/ only 1 CSD per seq. & raw file based on max. nr. of CS & andromeda score
+        selected_df = select_best_csd_per_sequence(csd_table, charge_cols)
+        if selected_df.empty:
+            logger.warning(f"{rf_name} - no CSDs with unambiguous sequence, nothing to add to the combined output")
+            continue
+        one_csd_df_per_raw_n_seq.append(selected_df)
+
     logger.info(f"CSD processing of all raw files of {msms_file_path} completed")
+
+    if not one_csd_df_per_raw_n_seq:
+        logger.warning(f"no CSDs available for any raw file of {msms_file_path}, no combined output written")
+        return
+
+    # combine outputs per msms.txt
+    combined = pd.concat(one_csd_df_per_raw_n_seq, axis=0)
+
+    # further annotation
+    combined["proforma"] = combined[
+        "modified_sequence"
+    ]  # need to have a second column like this, cause seq. column in overwritten in hugginface dataset class of dlomix
+    combined["peptide_length"] = combined["proforma"].apply(peptide_length_unimod)
+    combined["number_of_basic_sites"] = combined["proforma"].apply(number_of_basic_sites)
+
+    # save next to msms.txt
+    combined.to_parquet(msms_file_path.parent / "ms1_csd_combined.parquet", index=False)
+    logger.info("CSDs combined for this msms.txt, annotated and reduced to best CSD per seq. & raw file")
