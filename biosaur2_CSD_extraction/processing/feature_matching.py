@@ -14,7 +14,7 @@ import logging
 import numpy as np
 import pandas as pd
 
-from ..common.constants import index_max, logger, mzTol
+from ..common import index_max, logger, mzTol
 
 
 def matching_idx(

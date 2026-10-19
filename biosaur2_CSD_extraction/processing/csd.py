@@ -23,8 +23,7 @@ from subprocess import CalledProcessError
 import numpy as np
 import pandas as pd
 
-from ..common.constants import PROTON
-from ..common.file_utils import find_raw_dir
+from ..common import PROTON, find_raw_dir
 from .feature_matching import groupPFMs, matchPSM
 from .psm import read_MQ
 

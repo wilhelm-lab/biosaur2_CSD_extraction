@@ -16,7 +16,7 @@ import pandas as pd
 from psm_utils.io import read_file
 from psm_utils.psm import PSM
 
-from ..common.constants import logger, modification_mapping
+from ..common import logger, modification_mapping
 
 
 def compute_monoisotopic_mass(modified_sequence: str) -> float:
