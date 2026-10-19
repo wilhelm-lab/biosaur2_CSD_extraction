@@ -167,8 +167,7 @@ def second_trfp_xics_mode(
     computes trapezoidal AUC values. Returns an mz_table DataFrame that can be
     concatenated with the biosaur2 feature table.
 
-    TRFP is invoked via the HPC SLURM module first, with a fallback to a local
-    ``~/ThermoRawFileParser1.4.5/`` installation.
+    TRFP is invoked via the HPC SLURM module ``thermorawfileparser/1.4.3``.
 
     Note: this XIC mode contains no quality criteria — all returned signals are
     included regardless of feature quality.
@@ -187,8 +186,8 @@ def second_trfp_xics_mode(
         match the biosaur2 feature table schema for downstream concatenation.
 
     Raises:
-        Exception: If both TRFP invocation attempts fail, or if the returned
-            chromatograms are misaligned with the query table.
+        RuntimeError: If the TRFP invocation fails.
+        Exception: If the returned chromatograms are misaligned with the query table.
     """
     # per PFM group (feature_group_id) extract mass & RT value ranges
     # there can still be several entries for the same peptide seq., but then with diff. e.g. RT values each time
@@ -232,7 +231,6 @@ def second_trfp_xics_mode(
     # run TRFP in xic mode: returns chromatogram data based on JSON filter input, specifying neither output dir or file,
     # writes to the input directory.
     try:
-        # try HPC slurm module
         logger.log(VERBOSE, f"Using TRFP to extract data for {mz_table.shape[0]} candidate XICs")
         _ = subprocess.run(
             [
@@ -246,29 +244,9 @@ def second_trfp_xics_mode(
             stderr=subprocess.PIPE,
             check=True,
         )
-    except CalledProcessError:
-        logger.log(
-            VERBOSE,
-            """TRFP execution via HPC slurm module failed --> Calling ThermoRawFileParser.exe directly
-            (expecting it in home folder)""",
-        )
-        # try local install
-        try:
-            _ = subprocess.run(
-                [
-                    "bash",
-                    "-c",
-                    f"""mono ~/ThermoRawFileParser1.4.5/ThermoRawFileParser.exe
-                    xic -i {rawfile_path} -j {xic_input_json}""",
-                ],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                check=True,
-            )
-        except CalledProcessError as ex:
-            logger.error(f"TRFP execution via ~/ThermoRawFileParser1.4.5/ThermoRawFileParser.exe also failed.\n{ex}")
-            raise Exception("TRFP XIC extraction failed")
+    except CalledProcessError as e:
+        std_err = e.stderr.decode("utf-8") if e.stderr else ""
+        raise RuntimeError(f"TRFP XIC extraction via HPC slurm module failed for {rawfile_path}:\n{std_err}") from e
 
     # reading TRFP xic output
     """ TRFP xic data has following structure:
@@ -450,6 +428,8 @@ def extract_csd_of_1mq_file_per_raw(
         # the dir where the raw file(s) lie is the base_path variable, this dir will then hold all intermediate files
         logger.info(f"{rf_name}: processing {psms.shape[0]} PSMs")
         rawfile_path, base_path = find_raw_dir(msms_file_path, rf_name)
+        if rawfile_path is None:
+            continue  # find_raw_dir already logged a warning
 
         features_path = base_path / f"{rf_name}.features.tsv"
         if not features_path.exists():

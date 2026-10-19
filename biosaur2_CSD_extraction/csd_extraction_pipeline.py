@@ -53,11 +53,6 @@ from biosaur2_CSD_extraction.common import (
 from biosaur2_CSD_extraction.external_tools import extract_biosaur2_features, raw_to_mzml
 from biosaur2_CSD_extraction.processing import extract_csd_of_1mq_file_per_raw
 
-# Allow running this script directly (filename starts with digit, so not importable as module)
-_pkg_root = Path(__file__).resolve().parent.parent
-if str(_pkg_root) not in sys.path:
-    sys.path.insert(0, str(_pkg_root))
-
 
 def _run_parallel(fn, items: list, stage: str, log_level: int) -> int:
     """Apply *fn* to every item in a process pool and log the outcome per item.
@@ -93,11 +88,14 @@ def _run_parallel(fn, items: list, stage: str, log_level: int) -> int:
     return n_failed
 
 
-def runner(args: argparse.Namespace):
+def runner(args: argparse.Namespace) -> int:
     """runs the ThermoRawFileParser & biosaur2 calls & the subsequent CSD preparation
 
     Args:
         args (argparse.Namespace): parsed commandline arguments
+
+    Returns:
+        int: number of failed tasks (0 if everything succeeded)
     """
     root_dir = Path(args.root)
     run_trfp = args.run_trfp
@@ -191,6 +189,7 @@ def runner(args: argparse.Namespace):
         logger.warning(f"pipeline finished, but {n_failed} task(s) failed - see warnings above")
     else:
         logger.info("pipeline finished")
+    return n_failed
 
 
 if __name__ == "__main__":
@@ -271,4 +270,4 @@ if __name__ == "__main__":
     setup_logging(verbosity_to_level(args.verbose, args.quiet))
     logger.info(f"all passed arguments: {args}")
 
-    runner(args)
+    sys.exit(1 if runner(args) else 0)  # non zero exit code if any task failed
