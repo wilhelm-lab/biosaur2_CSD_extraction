@@ -1,6 +1,6 @@
 #!/bin/bash
 
-#SBATCH --job-name=repo_ms1_csd
+#SBATCH --job-name=ms1_csd
 #SBATCH -o slurm_output/%x_%j.out     # job name, job id
 #SBATCH -e slurm_output/%x_%j.err
 #SBATCH --mail-user=ayla.schroeder@tum.de
@@ -9,7 +9,7 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=64
 #SBATCH --mem-per-cpu=8GB
-#SBATCH --partition=shared-cpu     #compms-cpu-big
+#SBATCH --partition=shared-cpu
 
 
 # ================ SETUP ================ #
@@ -21,7 +21,7 @@ mkdir -p "slurm_output"
 
 # get timestamp
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")  # year, month, day of month, hour (in 24h schema), minute, second
-RUNNAME="repo_ms1_csd"     # prospect_ms1_csd
+RUNNAME="ms1_csd"
 
 # create specific identifier for this run
 if [ -z "$SLURM_JOB_ID" ]; then
@@ -32,17 +32,22 @@ else
     echo "running under SLURM: $SPEC_ID"
 fi
 
-# TODO if this is ever run together w/ swaps, the *.mzML files created for swaps need to be saved elsewhere!
+# ============ run pipeline ============= #
 
 echo "start job"
 
-# DON'T run ThermoRawFileParser mzml creation
-# DON'T run biosaur2 feature extraction
-# overwrite existing files
-# run biosaur post-processing
-# DON'T run TRFP XIC
+# run:
+# 1. ThermoRawFileParser mzml creation
+# 2. biosaur2 MS1 feature extraction
+# 3. perform feature grouping, build CSD vector per sequence & raw file
+# mode: overwrite existing files
 # min & max charge default values (1 & 6)
-/usr/bin/time -vo "slurm_output/${SPEC_ID}_run_stats.txt" python 1_biosaur2_trfp.py --root /cmnfs/proj/CSD_pred/seitz_datasets --overwrite
 
+/usr/bin/time -vo "slurm_output/${SPEC_ID}_run_stats.txt" \
+    python csd_extraction_pipeline.py \
+    --root /cmnfs/proj/CSD_pred/seitz_ptm_integration/ptm_example2 \
+    --overwrite \
+    --run_trfp \
+    --run_bs
 
 echo "job done"
