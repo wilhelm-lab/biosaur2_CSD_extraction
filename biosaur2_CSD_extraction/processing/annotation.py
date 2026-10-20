@@ -133,7 +133,7 @@ def create_csd_vector_columns(
     sum_vals = np.nansum(charge_vals, axis=1)
 
     most_abund = (charge_vals == max_vals[:, None]).astype(int).tolist()
-    charge_vals_int = [int(c) for c in charge_cols]
+    charge_vals_int = [int(re.sub(r"\D", "", str(c))) for c in charge_cols]
     dom_cs = [charge_vals_int[i.index(1)] for i in most_abund]
     presence = ((~np.isnan(charge_vals)) & (charge_vals != 0)).astype(int).tolist()
     safe_sums = np.where(sum_vals == 0, 1, sum_vals)
