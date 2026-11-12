@@ -46,7 +46,7 @@ echo "start job"
 # min & max charge default values (1 & 6)
 
 /usr/bin/time -vo "slurm_output/${SPEC_ID}_run_stats.txt" \
-    python csd_extraction_pipeline.py \
+    python ms1_csd_extraction_pipeline.py \
     --root /cmnfs/proj/CSD_pred/seitz_ptm_integration/ptm_example2 \
     --overwrite \
     --run_trfp \
