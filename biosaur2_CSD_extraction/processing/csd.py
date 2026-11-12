@@ -240,8 +240,10 @@ def second_trfp_xics_mode(
             [
                 "bash",
                 "-c",
-                f"""module load thermorawfileparser/2.0.0-dev && mono ThermoRawFileParser.exe
-                xic -i={rawfile_path} -j={xic_input_json} && module unload thermorawfileparser/2.0.0-dev""",
+                f"""set -e
+                module load thermorawfileparser/2.0.0-dev
+                ThermoRawFileParser xic -i={rawfile_path} -j={xic_input_json}
+                module unload thermorawfileparser/2.0.0-dev""",
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

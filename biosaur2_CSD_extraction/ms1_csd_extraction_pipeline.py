@@ -122,7 +122,7 @@ def runner(args: argparse.Namespace) -> int:
             logger.log(VERBOSE, f"skipping {n_found - len(rawfile_paths)} raw files with existing mzML output")
         logger.log(VERBOSE, f"first 2 files to be processed: {rawfile_paths[:2]}")
 
-        n_failed += run_parallel(raw_to_mzml, rawfile_paths, "TRFP", log_level)
+        n_failed += run_parallel(raw_to_mzml, rawfile_paths, "TRFP", log_level, max_workers=args.n_jobs)
 
     # optionally run biosaur2
     # -----------------------
@@ -156,7 +156,7 @@ def runner(args: argparse.Namespace) -> int:
             sys.exit(1)  # exiting with a non zero value for returning from an error
 
         extract_bs_fn = partial(extract_biosaur2_features, min_charge=min_charge, max_charge=max_charge)
-        n_failed += run_parallel(extract_bs_fn, mzml_file_paths, "biosaur2", log_level)
+        n_failed += run_parallel(extract_bs_fn, mzml_file_paths, "biosaur2", log_level, max_workers=args.n_jobs)
 
     # do CSD extraction
     # -----------------
@@ -177,7 +177,7 @@ def runner(args: argparse.Namespace) -> int:
         min_charge=min_charge,
         max_charge=max_charge,
     )
-    n_failed += run_parallel(extract_csd_fn, msms_files, "CSD", log_level)
+    n_failed += run_parallel(extract_csd_fn, msms_files, "CSD", log_level, max_workers=args.n_jobs)
 
     if n_failed:
         logger.warning(f"pipeline finished, but {n_failed} task(s) failed - see warnings above")
@@ -250,6 +250,14 @@ if __name__ == "__main__":
         help="maximum charge state to be considered for Charge State Distribution (CSD). Defaults to 6",
         type=int,
         default=6,
+    )
+
+    parser.add_argument(
+        "-n",
+        "--n_jobs",
+        help="number of files processed in parallel per pipeline stage. Defaults to the number of CPUs",
+        type=int,
+        default=None,
     )
 
     verbosity = parser.add_mutually_exclusive_group()
