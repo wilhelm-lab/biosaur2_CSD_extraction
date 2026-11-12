@@ -35,9 +35,9 @@ def raw_to_mzml(rawfile_path: Path):
         "bash",
         "-c",
         f"""
-        module load thermorawfileparser/1.4.3 &&
+        module load thermorawfileparser/2.0.0-dev &&
         mono ThermoRawFileParser.exe -i={rawfile_path} -L=1 &&
-        module unload thermorawfileparser/1.4.3
+        module unload thermorawfileparser/2.0.0-dev
         """,
     ]
 
