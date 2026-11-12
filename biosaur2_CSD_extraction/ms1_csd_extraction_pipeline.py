@@ -17,7 +17,9 @@ major steps of the pipeline:
     https://github.com/markmipt/biosaur2
 
 3.  CSD preparation: core idea & methods from Gorshkov et al., 2024, but
-    aggregation adjusted
+    aggregation adjusted. Intermediate files are stored next to the raw files, the final project-centric CSDs
+    centrally as <root>/MS1_extraction/<project>_ms1_csd_per_raw.parquet (one msms.txt per project). The project ID
+    is the first dir below the root that looks like a PXD ID, otherwise the first dir below the root.
 
 ---
 Gorshkov code taken from the zip archive provided together with the
@@ -38,7 +40,6 @@ Authors:
 import argparse
 import subprocess
 import sys
-from concurrent.futures import ProcessPoolExecutor, as_completed
 from functools import partial
 from pathlib import Path
 from subprocess import CalledProcessError
@@ -46,46 +47,28 @@ from subprocess import CalledProcessError
 from biosaur2_CSD_extraction.common import (
     VERBOSE,
     find_filepaths,
+    find_project_id,
     logger,
+    project_output_paths,
+    run_parallel,
     setup_logging,
     verbosity_to_level,
 )
 from biosaur2_CSD_extraction.external_tools import extract_biosaur2_features, raw_to_mzml
 from biosaur2_CSD_extraction.processing import extract_csd_of_1mq_file_per_raw
 
+OUT_DIR_NAME = "MS1_extraction"
+OUT_FILE_SUFFIX = "_ms1_csd_per_raw.parquet"
 
-def _run_parallel(fn, items: list, stage: str, log_level: int) -> int:
-    """Apply *fn* to every item in a process pool and log the outcome per item.
 
-    Exceptions raised in a worker are logged as warnings (with the offending item) instead of being silently
-    dropped, and do not stop the remaining items.
-
-    Args:
-        fn: Callable taking a single item (use :func:`functools.partial` for further arguments).
-        items: Items to process, usually file paths.
-        stage: Short name of the pipeline stage, used as log prefix.
-        log_level: Logging level passed to :func:`setup_logging` in each worker process.
-
-    Returns:
-        Number of items for which *fn* failed.
-    """
-    logger.info(f"[{stage}] {len(items)} files to process")
-    if not items:
-        return 0
-
-    n_failed = 0
-    with ProcessPoolExecutor(initializer=setup_logging, initargs=(log_level,)) as executor:
-        futures = {executor.submit(fn, item): item for item in items}
-        for future in as_completed(futures):
-            exc = future.exception()
-            if exc is None:
-                logger.info(f"[{stage}] done: {futures[future]}")
-            else:
-                n_failed += 1
-                logger.warning(f"[{stage}] failed: {futures[future]} ({type(exc).__name__}: {exc})")
-
-    logger.info(f"[{stage}] finished: {len(items) - n_failed} succeeded, {n_failed} failed")
-    return n_failed
+def process_msms_file(msms_file_path: Path, root_dir: Path, output_paths: dict[Path, Path], **kwargs) -> None:
+    """Wrapper of :func:`extract_csd_of_1mq_file_per_raw` deriving project ID & output path from the file path."""
+    extract_csd_of_1mq_file_per_raw(
+        msms_file_path,
+        output_path=output_paths[msms_file_path],
+        project_id=find_project_id(msms_file_path, root_dir),
+        **kwargs,
+    )
 
 
 def runner(args: argparse.Namespace) -> int:
@@ -104,9 +87,25 @@ def runner(args: argparse.Namespace) -> int:
     run_trfp_xic = args.run_trfp_xic
     min_charge = args.min_charge
     max_charge = args.max_charge
+    out_dir = Path(args.out_dir) if args.out_dir else root_dir / OUT_DIR_NAME
 
     log_level = logger.getEffectiveLevel()  # worker processes need to be set up with the same level
     n_failed = 0
+
+    # get all MQ msms.txt file paths - done first, to fail early in case of several msms.txt files per project
+    msms_files = find_filepaths(root_dir, "msms.txt")
+
+    # removes non-"msms.txt" files (like aifMsms.txt or .msms.txt) from the list
+    msms_files = sorted(ms_path for ms_path in msms_files if ms_path.name == "msms.txt")
+    logger.info(f"found {len(msms_files)} msms.txt files")
+
+    # project-centric outputs in a central dir - several msms.txt files per project are not supported
+    try:
+        output_paths = project_output_paths(msms_files, root_dir, out_dir, OUT_FILE_SUFFIX)
+    except ValueError as e:
+        logger.error(e)
+        return 1
+    logger.info(f"final project-centric CSD outputs are saved in {out_dir}")
 
     # optionally run ThermoRawFileParser
     # ----------------------------------
@@ -123,7 +122,7 @@ def runner(args: argparse.Namespace) -> int:
             logger.log(VERBOSE, f"skipping {n_found - len(rawfile_paths)} raw files with existing mzML output")
         logger.log(VERBOSE, f"first 2 files to be processed: {rawfile_paths[:2]}")
 
-        n_failed += _run_parallel(raw_to_mzml, rawfile_paths, "TRFP", log_level)
+        n_failed += run_parallel(raw_to_mzml, rawfile_paths, "TRFP", log_level)
 
     # optionally run biosaur2
     # -----------------------
@@ -157,7 +156,7 @@ def runner(args: argparse.Namespace) -> int:
             sys.exit(1)  # exiting with a non zero value for returning from an error
 
         extract_bs_fn = partial(extract_biosaur2_features, min_charge=min_charge, max_charge=max_charge)
-        n_failed += _run_parallel(extract_bs_fn, mzml_file_paths, "biosaur2", log_level)
+        n_failed += run_parallel(extract_bs_fn, mzml_file_paths, "biosaur2", log_level)
 
     # do CSD extraction
     # -----------------
@@ -166,24 +165,19 @@ def runner(args: argparse.Namespace) -> int:
     # NO aggregation across raw files!
 
     logger.info("extract CSDs")
-
-    # get all MQ msms.txt file paths
-    msms_files = find_filepaths(root_dir, "msms.txt")
-
-    # removes non-"msms.txt" files (like aifMsms.txt or .msms.txt) from the list
-    msms_files = [ms_path for ms_path in msms_files if ms_path.name == "msms.txt"]
-    logger.info(f"found {len(msms_files)} msms.txt files")
     logger.log(VERBOSE, f"first 2 files to be processed: {msms_files[:2]}")
 
     # run CSD extraction per msms.txt file
     extract_csd_fn = partial(
-        extract_csd_of_1mq_file_per_raw,
+        process_msms_file,
+        root_dir=root_dir,
+        output_paths=output_paths,
         run_trfp_xic=run_trfp_xic,
         overwrite=overwrite,
         min_charge=min_charge,
         max_charge=max_charge,
     )
-    n_failed += _run_parallel(extract_csd_fn, msms_files, "CSD", log_level)
+    n_failed += run_parallel(extract_csd_fn, msms_files, "CSD", log_level)
 
     if n_failed:
         logger.warning(f"pipeline finished, but {n_failed} task(s) failed - see warnings above")
@@ -202,6 +196,14 @@ if __name__ == "__main__":
         "intermediate outputs will be stored inplace, defaults to .",
         type=str,
         default=".",
+    )
+    parser.add_argument(
+        "-o",
+        "--out_dir",
+        help="central dir for the final project-centric outputs <project>_ms1_csd_per_raw.parquet. "
+        "Defaults to <root>/MS1_extraction",
+        type=str,
+        default=None,
     )
     parser.add_argument(
         "-t",

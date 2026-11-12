@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from psm_utils.io import read_file
+from psm_utils.io.maxquant import MSMSReader
 from psm_utils.psm import PSM
 
 from ..common import VERBOSE, logger, modification_mapping
@@ -119,6 +120,102 @@ def handle_old_mq_mods(seq: str) -> str:
     return seq
 
 
+def read_fixed_mods(summary_path: Path, missing_ok: bool = False) -> list[str]:
+    """Read the fixed modifications (MaxQuant notation) of a search from its summary.txt.
+
+    Assumption: all raw files of a search share the same fixed modifications.
+
+    Args:
+        summary_path: Path to the MaxQuant ``summary.txt``.
+        missing_ok: If ``True``, a missing summary.txt results in a warning & an empty list instead of an error.
+            Defaults to ``False``.
+
+    Returns:
+        Fixed modifications, e.g. ``["Carbamidomethyl (C)"]``.
+
+    Author:
+        Ayla Schröder
+    """
+    if missing_ok and not summary_path.exists():
+        logger.warning(f"{summary_path} not found, only Carbamidomethyl (C) is set as fixed modification")
+        return []
+
+    summary = pd.read_csv(summary_path, sep="\t", low_memory=False)
+    fixed_mod_cols = [
+        col for col in ["Fixed modifications", "Multi modifications"] if col in summary.columns and summary[col].any()
+    ]
+    fixed_mods = []
+    for col in fixed_mod_cols:
+        fixed_mods.extend(list(set(summary[col].dropna().values)))
+
+    logger.debug(f"fixed modifications: {fixed_mods}")
+    return fixed_mods
+
+
+def to_fixed_mod_tuples(fixed_mods: list[str]) -> list[tuple[str, list[str]]]:
+    """Translate MaxQuant fixed modifications into the psm_utils format; Carbamidomethyl (C) is always included.
+
+    Args:
+        fixed_mods: Fixed modifications in MaxQuant notation, e.g. ``["Carbamidomethyl (C)"]``.
+
+    Returns:
+        Fixed modifications in psm_utils format, e.g. ``[("UNIMOD:4", ["C"])]``.
+
+    Author:
+        Ayla Schröder
+    """
+    fixed_mod_tuples = [(modification_mapping[p], [p.split()[-1].strip("()")]) for p in fixed_mods]
+    if ("UNIMOD:4", ["C"]) not in fixed_mod_tuples:
+        fixed_mod_tuples.append(("UNIMOD:4", ["C"]))
+    return fixed_mod_tuples
+
+
+def standardize_termini(proforma: str) -> str:
+    """Convert C-term modifications to modifications of the last AA & add explicit (empty) termini.
+
+    Args:
+        proforma: ProForma sequence w/o charge, e.g. ``AC[UNIMOD:4]K``.
+
+    Returns:
+        Sequence w/ explicit termini, e.g. ``[]-AC[UNIMOD:4]K-[]``.
+
+    Author:
+        Ayla Schröder
+    """
+    proforma = proforma.replace("-[", "[")  # converting c-term modifications to modifications of the last AA
+    if not proforma.endswith("-[]"):
+        proforma += "-[]"
+    if not proforma.startswith("["):
+        proforma = "[]-" + proforma
+    return proforma
+
+
+def mq_modified_sequence_to_proforma(modified_sequence: str, fixed_mod_tuples: list[tuple[str, list[str]]]) -> str:
+    """Translate a MaxQuant modified sequence (e.g. from evidence.txt) into the notation used by :func:`read_MQ`.
+
+    Same steps as in :func:`read_MQ`: psm_utils parsing, renaming to UNIMOD, applying fixed modifications &
+    :func:`standardize_termini`. Legacy phospho notation (e.g. ``pS``) is converted before parsing, cause psm_utils
+    can't parse it.
+
+    Args:
+        modified_sequence: MaxQuant modified sequence, e.g. ``_(Acetyl (Protein N-term))AM(Oxidation (M))CK_``.
+        fixed_mod_tuples: Fixed modifications in psm_utils format, see :func:`to_fixed_mod_tuples`.
+
+    Returns:
+        e.g. ``[UNIMOD:1]-AM[UNIMOD:35]C[UNIMOD:4]K-[]``
+
+    Author:
+        Ayla Schröder
+    """
+    # charge is needed for parsing, but is stripped below again
+    peptidoform = MSMSReader._parse_peptidoform(handle_old_mq_mods(modified_sequence), 1)
+    peptidoform.rename_modifications(modification_mapping)
+    peptidoform.add_fixed_modifications(fixed_mod_tuples)
+    peptidoform.apply_fixed_modifications()
+
+    return standardize_termini(re.sub(r"/\d+$", "", peptidoform.proforma))
+
+
 def mq_to_dict(p: PSM) -> dict:
     """Extract relevant fields from a psm_utils PSM object into a flat dict.
 
@@ -193,21 +290,13 @@ def read_MQ(
 
     psms.rename_modifications(modification_mapping)
 
-    fixed_mod_tuples = [(modification_mapping[p], [p.split()[-1].strip("()")]) for p in fixed_mods]
-    if ("UNIMOD:4", ["C"]) not in fixed_mod_tuples:
-        fixed_mod_tuples.append(("UNIMOD:4", ["C"]))
-
-    psms.add_fixed_modifications(fixed_mod_tuples)
+    psms.add_fixed_modifications(to_fixed_mod_tuples(fixed_mods))
     psms.apply_fixed_modifications()
 
     logger.debug("Applying modifications & converting to DataFrame")
     psm_frame = pd.DataFrame([mq_to_dict(psm) for psm in psms])
-    psm_frame["proforma"] = psm_frame["proforma"].str.replace(
-        "-[", "[", regex=False
-    )  # converting c-term modifications to modifications of the last AA
-    # add unmodified C- and N-termini
-    psm_frame["proforma"] = psm_frame["proforma"].apply(lambda s: s + "-[]" if not s.endswith("-[]") else s)
-    psm_frame["proforma"] = psm_frame["proforma"].apply(lambda s: "[]-" + s if not s.startswith("[") else s)
+    # c-term modifications to modifications of the last AA, add unmodified C- and N-termini
+    psm_frame["proforma"] = psm_frame["proforma"].apply(standardize_termini)
     psm_frame["theor_mass"] = psm_frame["proforma"].apply(
         compute_monoisotopic_mass
     )  # done here w/ Method by Noah, cause value of psm_utils didn't cover mods in same way (?)

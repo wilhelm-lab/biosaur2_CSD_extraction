@@ -205,3 +205,24 @@ def select_best_csd_per_sequence(csd_table: pd.DataFrame, charge_cols: list[str]
     # select best row per sequence
     best_rows = [select_best_row(group) for _, group in annotated.groupby("modified_sequence")]
     return pd.concat(best_rows, axis=0) if best_rows else annotated
+
+
+def add_peptide_annotations(df: pd.DataFrame) -> pd.DataFrame:
+    """Add the sequence-derived columns ``proforma``, ``peptide_length`` & ``number_of_basic_sites``.
+
+    ``proforma`` is a copy of ``modified_sequence``: a second column like this is needed, cause the sequence column is
+    overwritten in the huggingface dataset class of dlomix.
+
+    Args:
+        df: Combined CSD table w/ a ``modified_sequence`` column (modified in-place).
+
+    Returns:
+        The annotated *df*.
+
+    Author:
+        Ayla Schröder
+    """
+    df["proforma"] = df["modified_sequence"]
+    df["peptide_length"] = df["proforma"].apply(peptide_length_unimod)
+    df["number_of_basic_sites"] = df["proforma"].apply(number_of_basic_sites)
+    return df

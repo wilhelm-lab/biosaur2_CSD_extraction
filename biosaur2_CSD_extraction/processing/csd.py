@@ -24,9 +24,9 @@ import numpy as np
 import pandas as pd
 
 from ..common import PROTON, VERBOSE, find_raw_dir, logger
-from .annotation import number_of_basic_sites, peptide_length_unimod, select_best_csd_per_sequence
+from .annotation import add_peptide_annotations, select_best_csd_per_sequence
 from .feature_matching import groupPFMs, matchPSM
-from .psm import read_MQ
+from .psm import read_fixed_mods, read_MQ
 
 
 def extract_feature_properties(group, faims_mode=False):
@@ -379,6 +379,8 @@ def extract_csd_of_1mq_file_per_raw(
     overwrite: bool,
     min_charge: int,
     max_charge: int,
+    output_path: Path | None = None,
+    project_id: str | None = None,
 ):
     """Orchestrate full CSD extraction for all raw files referenced by a single msms.txt.
 
@@ -408,22 +410,16 @@ def extract_csd_of_1mq_file_per_raw(
         overwrite: If ``True``, re-process and overwrite existing output files.
         min_charge: Minimum charge state to include in the CSD.
         max_charge: Maximum charge state to include in the CSD.
+        output_path: Output parquet of the CSDs combined for this msms.txt. Defaults to ``None``
+            (= ``ms1_csd_combined.parquet`` next to msms.txt).
+        project_id: If given, saved in a ``PXD_id`` column of the combined output. Defaults to ``None``.
     """
     # modified from Gorshkov et al., 2024 extract_CSD_phospho.py main()
 
     # extract fixed modifications from summary.txt --> assumption: all raw files of a search share the same fixed mods
     # TODO later: might want to differentiate raw files, look at commit 7bc647c90ce088ef38a5cecbd5f95a5585e9c222
     # (but needs some more work)
-    summary = pd.read_csv(msms_file_path.parent / "summary.txt", sep="\t")
-    fixed_mod_cols = [
-        col for col in ["Fixed modifications", "Multi modifications"] if col in summary.columns and summary[col].any()
-    ]
-    fixed_mods = []
-    if fixed_mod_cols:
-        for col in fixed_mod_cols:
-            fixed_mods.extend(list(set(summary[col].dropna().values)))
-
-    logger.debug(f"fixed modifications: {fixed_mods}")
+    fixed_mods = read_fixed_mods(msms_file_path.parent / "summary.txt")
     psm_frame = read_MQ(msms_file_path, fixed_mods)
 
     one_csd_df_per_raw_n_seq = []
@@ -610,12 +606,15 @@ def extract_csd_of_1mq_file_per_raw(
     combined = pd.concat(one_csd_df_per_raw_n_seq, axis=0)
 
     # further annotation
-    combined["proforma"] = combined[
-        "modified_sequence"
-    ]  # need to have a second column like this, cause seq. column in overwritten in hugginface dataset class of dlomix
-    combined["peptide_length"] = combined["proforma"].apply(peptide_length_unimod)
-    combined["number_of_basic_sites"] = combined["proforma"].apply(number_of_basic_sites)
+    combined = add_peptide_annotations(combined)
+    if project_id is not None:
+        combined["PXD_id"] = project_id
 
-    # save next to msms.txt
-    combined.to_parquet(msms_file_path.parent / "ms1_csd_combined.parquet", index=False)
-    logger.info("CSDs combined for this msms.txt, annotated and reduced to best CSD per seq. & raw file")
+    # save next to msms.txt, or in the given (e.g. central, project-centric) location
+    if output_path is None:
+        output_path = msms_file_path.parent / "ms1_csd_combined.parquet"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    combined.to_parquet(output_path, index=False)
+    logger.info(
+        f"CSDs combined for {msms_file_path}, annotated and reduced to best CSD per seq. & raw file: {output_path}"
+    )

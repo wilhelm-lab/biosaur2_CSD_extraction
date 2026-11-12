@@ -3,6 +3,8 @@
 Author: Ayla Schröder
 """
 
+import os
+import re
 from pathlib import Path
 from typing import Tuple
 
@@ -90,3 +92,57 @@ def find_raw_dir(msms_file_path: Path, rf_name: str) -> Tuple[Path, Path]:
     base_path = rawfile_path.parent
 
     return rawfile_path, base_path
+
+
+def find_project_id(file_path: Path, root_dir: Path) -> str:
+    """Derive the project ID of a (search result) file below *root_dir* from its path.
+
+    The first directory below *root_dir* that looks like a ProteomeXchange ID (e.g. ``PXD029512``) is used, which also
+    covers nested layouts like ``<root>/<year>/<month>/<PXD>/...``. Otherwise, the first directory below *root_dir*
+    (= one dir per project) or, for files directly in *root_dir*, the name of *root_dir* itself.
+
+    Args:
+        file_path: Path to a file below *root_dir*, e.g. an evidence.txt.
+        root_dir: Root directory containing one directory per project.
+
+    Returns:
+        Project ID, e.g. ``"PXD029512"``.
+
+    Author:
+        Ayla Schröder
+    """
+    # absolute paths w/o resolving symlinks (files found below root_dir may be symlinks pointing elsewhere)
+    root_abs = Path(os.path.abspath(root_dir))
+    dirs = Path(os.path.abspath(file_path)).parent.relative_to(root_abs).parts
+    for part in dirs:
+        if re.fullmatch(r"PXD\d+", part):
+            return part
+    return dirs[0] if dirs else root_abs.name
+
+
+def project_output_paths(file_paths: list[Path], root_dir: Path, out_dir: Path, file_suffix: str) -> dict[Path, Path]:
+    """Map each (search result) file to its project-centric output file ``<out_dir>/<project><file_suffix>``.
+
+    Args:
+        file_paths: Paths to files below *root_dir*, e.g. msms.txt or evidence.txt files.
+        root_dir: Root directory containing one directory per project, see :func:`find_project_id`.
+        out_dir: Central output directory, e.g. ``<root_dir>/MS1_extraction``.
+        file_suffix: Output file name after the project ID, e.g. ``"_ms1_csd_per_raw.parquet"``.
+
+    Returns:
+        Dict of input file path -> output file path.
+
+    Raises:
+        ValueError: If several files belong to the same project & would therefore overwrite each other's output.
+
+    Author:
+        Ayla Schröder
+    """
+    output_paths = {fp: out_dir / f"{find_project_id(fp, root_dir)}{file_suffix}" for fp in file_paths}
+    seen: dict[Path, list[Path]] = {}
+    for fp, out in output_paths.items():
+        seen.setdefault(out, []).append(fp)
+    duplicates = {out: fps for out, fps in seen.items() if len(fps) > 1}
+    if duplicates:
+        raise ValueError(f"several search result files per project, outputs would overwrite each other: {duplicates}")
+    return output_paths

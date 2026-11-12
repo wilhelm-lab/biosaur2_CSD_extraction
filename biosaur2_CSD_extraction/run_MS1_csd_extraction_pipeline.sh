@@ -9,7 +9,7 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=64
 #SBATCH --mem-per-cpu=8GB
-#SBATCH --partition=shared-cpu
+#SBATCH --partition=compms-cpu-big   # only some of our nodes have for sure mono installed - needed for TRFP!
 
 
 # ================ SETUP ================ #
