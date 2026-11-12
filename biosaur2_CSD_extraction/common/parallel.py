@@ -9,7 +9,9 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from .constants import logger, setup_logging
 
 
-def run_parallel(fn, items: list, stage: str, log_level: int, max_workers: int | None = None) -> int:
+def run_parallel(
+    fn, items: list, stage: str, log_level: int, max_workers: int | None = None, results: dict | None = None
+) -> int:
     """Apply *fn* to every item in a process pool and log the outcome per item.
 
     Exceptions raised in a worker are logged as warnings (with the offending item) instead of being silently
@@ -21,6 +23,8 @@ def run_parallel(fn, items: list, stage: str, log_level: int, max_workers: int |
         stage: Short name of the pipeline stage, used as log prefix.
         log_level: Logging level passed to :func:`setup_logging` in each worker process.
         max_workers: Maximum number of worker processes. Defaults to ``None`` (= number of CPUs).
+        results: If given, filled in-place w/ item -> return value of *fn* for all succeeded items (items need to be
+            hashable). Defaults to ``None``.
 
     Returns:
         Number of items for which *fn* failed.
@@ -36,6 +40,8 @@ def run_parallel(fn, items: list, stage: str, log_level: int, max_workers: int |
             exc = future.exception()
             if exc is None:
                 logger.info(f"[{stage}] done: {futures[future]}")
+                if results is not None:
+                    results[futures[future]] = future.result()
             else:
                 n_failed += 1
                 logger.warning(f"[{stage}] failed: {futures[future]} ({type(exc).__name__}: {exc})")

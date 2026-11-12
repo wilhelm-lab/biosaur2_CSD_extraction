@@ -55,20 +55,14 @@ from biosaur2_CSD_extraction.common import (
     verbosity_to_level,
 )
 from biosaur2_CSD_extraction.external_tools import extract_biosaur2_features, raw_to_mzml
-from biosaur2_CSD_extraction.processing import extract_csd_of_1mq_file_per_raw
+from biosaur2_CSD_extraction.processing import (
+    combine_csds_of_1mq_file,
+    extract_csd_of_1raw_file,
+    prepare_raw_file_tasks,
+)
 
 OUT_DIR_NAME = "MS1_extraction"
 OUT_FILE_SUFFIX = "_ms1_csd_per_raw.parquet"
-
-
-def process_msms_file(msms_file_path: Path, root_dir: Path, output_paths: dict[Path, Path], **kwargs) -> None:
-    """Wrapper of :func:`extract_csd_of_1mq_file_per_raw` deriving project ID & output path from the file path."""
-    extract_csd_of_1mq_file_per_raw(
-        msms_file_path,
-        output_path=output_paths[msms_file_path],
-        project_id=find_project_id(msms_file_path, root_dir),
-        **kwargs,
-    )
 
 
 def runner(args: argparse.Namespace) -> int:
@@ -161,23 +155,55 @@ def runner(args: argparse.Namespace) -> int:
     # do CSD extraction
     # -----------------
     # extract abs. intensities (feature areas) & group to CSD per feature group - can have several
-    # occurences per modified sequence!
-    # NO aggregation across raw files!
+    # occurences per modified sequence! - 1 selected (via max. nr. of charge states)
 
     logger.info("extract CSDs")
     logger.log(VERBOSE, f"first 2 files to be processed: {msms_files[:2]}")
 
-    # run CSD extraction per msms.txt file
-    extract_csd_fn = partial(
-        process_msms_file,
-        root_dir=root_dir,
-        output_paths=output_paths,
-        run_trfp_xic=run_trfp_xic,
-        overwrite=overwrite,
-        min_charge=min_charge,
-        max_charge=max_charge,
+    # phase 1, per msms.txt: read & quality-filter the PSMs once & split them per raw file
+    tasks_per_msms: dict[Path, list] = {}
+    prepare_fn = partial(prepare_raw_file_tasks, overwrite=overwrite)
+    n_failed += run_parallel(
+        prepare_fn, msms_files, "CSD - read PSMs", log_level, max_workers=args.n_jobs, results=tasks_per_msms
     )
-    n_failed += run_parallel(extract_csd_fn, msms_files, "CSD", log_level, max_workers=args.n_jobs)
+
+    # phase 2, per raw file (across all msms.txt files): match PSMs to features, group them & build CSDs
+    raw_tasks = [task for tasks in tasks_per_msms.values() for task in tasks]
+    csd_paths: dict = {}
+    extract_csd_fn = partial(
+        extract_csd_of_1raw_file, run_trfp_xic=run_trfp_xic, min_charge=min_charge, max_charge=max_charge
+    )
+    n_failed += run_parallel(
+        extract_csd_fn, raw_tasks, "CSD - per raw file", log_level, max_workers=args.n_jobs, results=csd_paths
+    )
+
+    # phase 3, per msms.txt: combine the CSDs of its raw files - only if none of its raw files failed
+    complete_msms = []
+    for msms_path, tasks in tasks_per_msms.items():
+        failed = [task.rf_name for task in tasks if task not in csd_paths]
+        if failed:
+            logger.error(f"no combined output for {msms_path}, CSD extraction failed for raw files: {failed}")
+        else:
+            complete_msms.append(msms_path)
+
+    def combine_fn(msms_path: Path):
+        return combine_csds_of_1mq_file(
+            msms_path,
+            [csd_paths[task] for task in tasks_per_msms[msms_path] if csd_paths[task] is not None],
+            min_charge,
+            max_charge,
+            output_path=output_paths[msms_path],
+            project_id=find_project_id(msms_path, root_dir),
+        )
+
+    # cheap step, done sequentially
+    for msms_path in complete_msms:
+        try:
+            combine_fn(msms_path)
+            logger.info(f"[CSD - combine] done: {msms_path}")
+        except Exception as e:
+            n_failed += 1
+            logger.warning(f"[CSD - combine] failed: {msms_path} ({type(e).__name__}: {e})")
 
     if n_failed:
         logger.warning(f"pipeline finished, but {n_failed} task(s) failed - see warnings above")

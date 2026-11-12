@@ -17,6 +17,7 @@ import logging
 import subprocess
 from ast import literal_eval
 from collections import Counter
+from dataclasses import dataclass, field
 from pathlib import Path
 from subprocess import CalledProcessError
 
@@ -375,234 +376,308 @@ def aggregate_csd(g) -> dict:
     return result
 
 
-def extract_csd_of_1mq_file_per_raw(
-    msms_file_path: Path,
-    run_trfp_xic: bool,
-    overwrite: bool,
-    min_charge: int,
-    max_charge: int,
-    output_path: Path | None = None,
-    project_id: str | None = None,
-):
-    """Orchestrate full CSD extraction for all raw files referenced by a single msms.txt.
+@dataclass(eq=False)  # eq=False: hashable by identity, so tasks can be used as dict keys
+class RawFileTask:
+    """CSD extraction task of a single raw file of an msms.txt (phase 2 of the CSD extraction).
 
-    For each raw file listed in *msms_file_path*:
-        1. Reads and quality-filters PSMs via :func:`~.psm.read_MQ`.
-        2. Loads the corresponding biosaur2 ``.features.tsv`` file.
-        3. Matches PSMs to features (:func:`~.feature_matching.matchPSM`) and
-           groups co-eluting charge states (:func:`~.feature_matching.groupPFMs`).
-        4. Propagates peptide sequences to ungrouped charge state features within
-           each group.
-        5. Computes trapezoidal AUC intensities for each feature.
-        6. Optionally runs a second TRFP XIC pass to supplement biosaur2 features
-           (:func:`second_trfp_xics_mode`).
-        7. Writes an identified-features parquet and a wide-format CSD parquet
-           (one row per feature group, columns = charge states).
+    Attributes:
+        rf_name: Raw file base name, as in the ``Raw file`` column of msms.txt.
+        rawfile_path: Path to the ``.raw`` file.
+        base_path: Dir of the raw file, holding all intermediate files of it.
+        psms: Quality-filtered PSMs of this raw file (from :func:`~.psm.read_MQ`); ``None`` if an existing
+            ``_csd_fg.parquet`` is reused.
+    """
 
-    Files that already have a ``_csd_fg.parquet`` output are skipped unless
-    *overwrite* is set.
+    rf_name: str
+    rawfile_path: Path
+    base_path: Path
+    psms: pd.DataFrame | None = field(default=None, repr=False)
 
-    Modified from Gorshkov et al., 2024.
+    @property
+    def features_path(self) -> Path:
+        return self.base_path / f"{self.rf_name}.features.tsv"
+
+    @property
+    def csd_output(self) -> Path:
+        """Processing result per raw file ("wide" format table w/ CSD per feature group)."""
+        return self.base_path / f"{self.rf_name}_csd_fg.parquet"
+
+    def __str__(self) -> str:
+        return str(self.rawfile_path)
+
+
+def prepare_raw_file_tasks(msms_file_path: Path, overwrite: bool) -> list[RawFileTask]:
+    """Phase 1 of the CSD extraction of an msms.txt: read & quality-filter its PSMs & split them per raw file.
+
+    Raw files w/o .raw file (searched via :func:`~..common.find_raw_dir`) or w/o biosaur2 ``.features.tsv`` are
+    skipped w/ a warning. Raw files w/ an existing ``_csd_fg.parquet`` are reused unless *overwrite* is set - if
+    that's the case for all raw files, msms.txt isn't parsed at all.
 
     Args:
-        msms_file_path: Path to the MaxQuant ``msms.txt`` file. Sibling files
-            ``summary.txt`` and ``evidence.txt`` must exist.
-        run_trfp_xic: If ``True``, run a second TRFP XIC pass after biosaur2
-            matching to extract additional charge-state chromatograms.
-        overwrite: If ``True``, re-process and overwrite existing output files.
-        min_charge: Minimum charge state to include in the CSD.
-        max_charge: Maximum charge state to include in the CSD.
-        output_path: Output parquet of the CSDs combined for this msms.txt. Defaults to ``None``
-            (= ``ms1_csd_combined.parquet`` next to msms.txt).
-        project_id: If given, saved in a ``PXD_id`` column of the combined output. Defaults to ``None``.
-    """
-    # modified from Gorshkov et al., 2024 extract_CSD_phospho.py main()
+        msms_file_path: Path to the MaxQuant ``msms.txt`` file. Sibling files ``summary.txt`` and ``evidence.txt``
+            must exist.
+        overwrite: If ``True``, re-process raw files w/ an existing ``_csd_fg.parquet``.
 
+    Returns:
+        One task per raw file to process (``psms`` set) or to reuse (``psms`` is ``None``).
+
+    Author:
+        Ayla Schröder
+    """
+    # cheap check first, which raw files need to be processed at all
+    rf_names = pd.read_csv(msms_file_path, sep="\t", usecols=["Raw file"])["Raw file"].astype(str).unique()
+    tasks = []
+    for rf_name in sorted(rf_names):
+        rawfile_path, base_path = find_raw_dir(msms_file_path, rf_name)
+        if rawfile_path is None:
+            continue  # find_raw_dir already logged a warning
+        task = RawFileTask(rf_name, rawfile_path, base_path)
+        if not task.features_path.exists():
+            logger.warning(
+                f"biosaur2 features file not found for {rf_name}, the rest of the steps will be skipped for this "
+                "raw file"
+            )
+            continue
+        tasks.append(task)
+
+    to_process = [t for t in tasks if overwrite or not t.csd_output.exists()]
+    logger.log(VERBOSE, f"{msms_file_path}: {len(to_process)} of {len(tasks)} raw files need to be processed")
+    if not to_process:
+        return tasks
+
+    # modified from Gorshkov et al., 2024 extract_CSD_phospho.py main()
     # extract fixed modifications from summary.txt --> assumption: all raw files of a search share the same fixed mods
     # TODO later: might want to differentiate raw files, look at commit 7bc647c90ce088ef38a5cecbd5f95a5585e9c222
     # (but needs some more work)
     fixed_mods = read_fixed_mods(msms_file_path.parent / "summary.txt")
     psm_frame = read_MQ(msms_file_path, fixed_mods)
+    psms_per_raw = dict(list(psm_frame.groupby("run")))
 
-    one_csd_df_per_raw_n_seq = []
+    prepared = []
+    for task in tasks:
+        if task in to_process:
+            if task.rf_name not in psms_per_raw:
+                logger.warning(f"{task.rf_name}: no PSMs left after quality filtering, skipping this raw file")
+                continue
+            task.psms = psms_per_raw[task.rf_name]
+        prepared.append(task)
+    return prepared
+
+
+def extract_csd_of_1raw_file(
+    task: RawFileTask,
+    run_trfp_xic: bool,
+    min_charge: int,
+    max_charge: int,
+) -> Path | None:
+    """Phase 2 of the CSD extraction of an msms.txt: CSDs per feature group of a single raw file.
+
+    1. Loads the corresponding biosaur2 ``.features.tsv`` file.
+    2. Matches PSMs to features (:func:`~.feature_matching.matchPSM`) and groups co-eluting charge states
+       (:func:`~.feature_matching.groupPFMs`).
+    3. Propagates peptide sequences to ungrouped charge state features within each group.
+    4. Computes trapezoidal AUC intensities for each feature.
+    5. Optionally runs a second TRFP XIC pass to supplement biosaur2 features (:func:`second_trfp_xics_mode`).
+    6. Writes a wide-format CSD parquet (one row per feature group, columns = charge states) & for debugging (-vv)
+       an identified-features parquet.
+
+    Modified from Gorshkov et al., 2024.
+
+    Args:
+        task: Raw file task from :func:`prepare_raw_file_tasks`. If its ``psms`` are ``None``, the existing
+            ``_csd_fg.parquet`` is reused.
+        run_trfp_xic: If ``True``, run a second TRFP XIC pass after biosaur2 matching to extract additional
+            charge-state chromatograms.
+        min_charge: Minimum charge state to include in the CSD (only used for TRFP XIC).
+        max_charge: Maximum charge state to include in the CSD (only used for TRFP XIC).
+
+    Returns:
+        Path to the ``_csd_fg.parquet``; ``None`` if no features are left after grouping.
+    """
+    rf_name, rawfile_path, base_path, psms = task.rf_name, task.rawfile_path, task.base_path, task.psms
+    features_path, csd_output = task.features_path, task.csd_output
+    if psms is None:
+        logger.info(f"{csd_output} file already exists, reusing it for the combined output")
+        return csd_output
+
+    logger.info(f"{rf_name}: processing {psms.shape[0]} PSMs")
+
+    id_features_output = base_path / f"{rf_name}_identified_features_biosaur.parquet"
+    if run_trfp_xic:
+        xic_input_json = base_path / f"{rf_name}_mz.json"
+        xic_output_json = base_path / f"{rf_name}.json"
+        id_features_output = base_path / f"{rf_name}_identified_features_biosaur_n_trfp.parquet"
+
+    # load features extracted by biosaur2
+    features = pd.read_csv(
+        features_path,
+        sep="\t",
+        converters={
+            "mono_hills_intensity_list": literal_eval
+        },  # parse the content of these columns to lists - are otherwise a string
+    )
+    logger.log(VERBOSE, f"Read {features.shape[0]} features")
+
+    logger.log(VERBOSE, f"Mapping {psms.shape[0]} MQ-PSMs to biosaur2 features")
+    features.insert(
+        0, "feature_id", range(1, 1 + len(features))
+    )  # unique identifier for each biosaur2 feature (added by Ayla)
+    features["match"] = ""
+    features["andromeda_score"] = ""
+
+    psms.apply(
+        matchPSM, axis=1, features=features
+    )  # modifies in-place, adds column with matching peptide seq. to features table,
+    # matching is based on RTstart, RTend, charge & mass (incl. some tolerance)
+    features["match"] = features["match"].apply(
+        lambda s: ";".join(set(s.strip(";").split(";")))
+    )  # "match" column contains peptide seq.; if several peptide seq. matched --> str w/ concatenated seq.
+    features["andromeda_score"] = features["andromeda_score"].apply(lambda s: set(s.strip(";").split(";")))
+    features["match_count"] = features["match"].str.count(";") + 1
+    features.loc[features["match"] == "", "match_count"] = 0
+    logger.log(
+        VERBOSE,
+        f"""{features.shape} | Found PFMs (= matches between biosaur2 features & parsed MQ-results):
+        {Counter(features["match_count"])}  <-- displayed features counts are split
+        by # of matches to unique peptide seq.)""",
+    )
+
+    logger.debug("Grouping PFMs")
+    groupPFMs(features)  # modifies in-place --> removes features that couldn't be matched to a peptide seq.,
+    # groups features w/ matching mass & RT, removes the rest introduces unique feature_group_id column:
+    # each entry in the resulting table has a unique combo of feature_group_id + charge
+    # a unique peptide sequence (match) + charge combo can be assigned several feature_group_id's
+    # --> different RT ranges per creation
+    # each feature_group_id (= each feature group) needs to have at least 1 pep. seq. assigned to it
+
+    # transfer seq. to all participants of a feature group
+    features.loc[:, "match"] = features.match.astype(str)
+    features["modified_sequence"] = features["match"].copy()
+    counter = 0
+    for feat, feat_df in features.groupby("feature_group_id"):
+        # only deal with feature groups where there is a need for transfer
+        if (feat != -1) & (0 in feat_df["match_count"].values):
+            counter += 1
+            # assign sequ. occuring in feature group - retrieval of seq. is so convoluted due to empty stings
+            features.loc[feat_df[(feat_df["match_count"] == 0)].index, "modified_sequence"] = list(
+                filter(bool, feat_df["match"].unique())
+            )[0]
+    # prepare some columns in preparation for later merging w/ TRFP results
+    features["source"] = "biosaur2"
+    features["level1_biosaur"] = ""
+    features.loc[features.match_count > 0, "level1_biosaur"] = "x"
+    features["level2_biosaur"] = ""
+    features.loc[
+        ((features.match_count == 0) & (features.feature_group_id != -1)),
+        "level2_biosaur",
+    ] = "x"
+    features["feature_group_id"] = features["feature_group_id"].astype(str)
+    features["feature_id"] = features["feature_id"].astype(str)
+    features["label"] = features[["feature_group_id", "feature_id", "level1_biosaur"]].agg("|".join, axis=1)
+    features["mz_rounded"] = features["mz"].round(3)
+    features["charge"] = features["charge"].astype(str)
+    features["mz_rounded"] = features["mz_rounded"].astype(str)
+    features["datasource_featureID_z_mz"] = features[["source", "label", "charge", "mz_rounded"]].agg("_".join, axis=1)
+    features["intensity_lists"] = features["mono_hills_intensity_list"]
+    # calc. individual RT values - assumption: equally spaced
+    features["rt_lists"] = features.apply(lambda row: np.linspace(row.rtStart, row.rtEnd, row.nScans), axis=1)
+    features["area"] = features.apply(
+        lambda row: AUC(np.array(row["rt_lists"]), np.array(row["mono_hills_intensity_list"])),
+        axis=1,
+    )
+
+    logger.log(
+        VERBOSE,
+        f"""biosaur2 features table w/ grouped PFMs, shape={features.shape},
+        # features assigned to a group={len(features[features.feature_group_id != -1])},
+        # unique feature_group_ids={len(features.feature_group_id.drop_duplicates())},
+        # # unique peptide seq (incl. mods)={len(features.match.drop_duplicates())},
+        # # of feature groups with peptide ID transfer={counter}""",
+    )
+
+    if features.shape[0] == 0:
+        logger.warning(f"{rf_name} - no features left after grouping, the rest will be skipped")
+        return None
+
+    if run_trfp_xic:
+        # TRFP can be run a second time - this time in XIC mode - on a query of rt start & end & masses,
+        # build from features table
+        mz_table = second_trfp_xics_mode(
+            features, rawfile_path, xic_input_json, xic_output_json, min_charge, max_charge
+        )
+
+        # concat biosaur & TRFP tables below each other
+        feat_biosaur_trfp = pd.concat([features, mz_table], axis=0)
+        feature_out_df = feat_biosaur_trfp
+    else:
+        # only biosaur, no TRFP XIC
+        feature_out_df = features
+
+    # reduce to those entries w/ identification
+    feature_out_df_filt = feature_out_df[feature_out_df.modified_sequence.str.len() > 0].copy()
+    feature_out_df_filt["raw_file"] = rf_name
+    if logger.isEnabledFor(logging.DEBUG):
+        # intermediate output, only written for debugging (-vv)
+        feature_out_df_filt.to_parquet(id_features_output, index=False)
+        logger.debug(f"{rf_name}: wrote identified features to {id_features_output}")
+
+    # transform feature-centric table /w separate CS to CSD format per feature_group_id ("wide" table),
+    # using area as intensity measure - can have several occurences per modified_sequence!
+    csd_table = pd.DataFrame(
+        [aggregate_csd(g) for _, g in feature_out_df_filt.groupby("feature_group_id")]
+    )  # basically a pivot transformation, bringing charges into wide format
+    csd_table.rename(
+        columns={k: v for k, v in zip(csd_table.columns, csd_table.columns.astype(str))},
+        inplace=True,
+    )
+    csd_table = csd_table.reindex(columns=sorted(csd_table.columns))
+    csd_table.to_parquet(
+        csd_output, index=False
+    )  # save the CSD per feature groups - not yet aggregated to peptides & with abs. intensity values
+    logger.log(VERBOSE, f"{rf_name}: wrote {csd_table.shape[0]} feature groups to {csd_output}")
+
+    return csd_output
+
+
+def combine_csds_of_1mq_file(
+    msms_file_path: Path,
+    csd_paths: list[Path],
+    min_charge: int,
+    max_charge: int,
+    output_path: Path | None = None,
+    project_id: str | None = None,
+) -> Path | None:
+    """Phase 3 of the CSD extraction of an msms.txt: combine the CSDs of its raw files into one annotated table.
+
+    Reduces each raw file's CSDs to the best CSD per sequence (based on max. nr. of CS & andromeda score, see
+    :func:`~.annotation.select_best_csd_per_sequence`) & annotates them.
+
+    Args:
+        msms_file_path: Path to the MaxQuant ``msms.txt`` file, used for the default output path & logging.
+        csd_paths: ``_csd_fg.parquet`` files of the raw files of this msms.txt.
+        min_charge: Minimum charge state to include in the CSD.
+        max_charge: Maximum charge state to include in the CSD.
+        output_path: Output parquet of the CSDs combined for this msms.txt. Defaults to ``None``
+            (= ``ms1_csd_combined.parquet`` next to msms.txt).
+        project_id: If given, saved in a ``PXD_id`` column of the combined output. Defaults to ``None``.
+
+    Returns:
+        Path to the combined output; ``None`` if no CSDs are available.
+    """
     # charge state columns of the CSD vectors, derived from the requested charge range
     charge_cols = [str(z) for z in range(min_charge, max_charge + 1)]
 
-    # iterate over all rawfiles in the msms.txt
-    for rf_name, psms in psm_frame.groupby("run"):
-        # prepare all the needed paths here
-        # the dir where the raw file(s) lie is the base_path variable, this dir will then hold all intermediate files
-        logger.info(f"{rf_name}: processing {psms.shape[0]} PSMs")
-        rawfile_path, base_path = find_raw_dir(msms_file_path, rf_name)
-        if rawfile_path is None:
-            continue  # find_raw_dir already logged a warning
-
-        features_path = base_path / f"{rf_name}.features.tsv"
-        if not features_path.exists():
-            logger.warning(
-                f"""biosaur2 features file not found for {rf_name},
-                the rest of the steps will be skipped for this raw file"""
-            )
-            continue
-
-        # this is the processing result per raw file ("wide" format table w/ csd per feature group)
-        # - check for its existence to optimize runtime
-        csd_output = base_path / f"{rf_name}_csd_fg.parquet"  # save in a central place!
-        if csd_output.exists() and not overwrite:
-            logger.info(f"{csd_output} file already exists, reusing it for the combined output")
-            selected_df = select_best_csd_per_sequence(pd.read_parquet(csd_output), charge_cols)
-            if not selected_df.empty:
-                one_csd_df_per_raw_n_seq.append(selected_df)
-            continue
-
-        id_features_output = base_path / f"{rf_name}_identified_features_biosaur.parquet"
-        if run_trfp_xic:
-            xic_input_json = base_path / f"{rf_name}_mz.json"
-            xic_output_json = base_path / f"{rf_name}.json"
-            id_features_output = base_path / f"{rf_name}_identified_features_biosaur_n_trfp.parquet"
-
-        # load features extracted by biosaur2
-        features = pd.read_csv(
-            features_path,
-            sep="\t",
-            converters={
-                "mono_hills_intensity_list": literal_eval
-            },  # parse the content of these columns to lists - are otherwise a string
-        )
-        logger.log(VERBOSE, f"Read {features.shape[0]} features")
-
-        logger.log(VERBOSE, f"Mapping {psms.shape[0]} MQ-PSMs to biosaur2 features")
-        features.insert(
-            0, "feature_id", range(1, 1 + len(features))
-        )  # unique identifier for each biosaur2 feature (added by Ayla)
-        features["match"] = ""
-        features["andromeda_score"] = ""
-
-        psms.apply(
-            matchPSM, axis=1, features=features
-        )  # modifies in-place, adds column with matching peptide seq. to features table,
-        # matching is based on RTstart, RTend, charge & mass (incl. some tolerance)
-        features["match"] = features["match"].apply(
-            lambda s: ";".join(set(s.strip(";").split(";")))
-        )  # "match" column contains peptide seq.; if several peptide seq. matched --> str w/ concatenated seq.
-        features["andromeda_score"] = features["andromeda_score"].apply(lambda s: set(s.strip(";").split(";")))
-        features["match_count"] = features["match"].str.count(";") + 1
-        features.loc[features["match"] == "", "match_count"] = 0
-        logger.log(
-            VERBOSE,
-            f"""{features.shape} | Found PFMs (= matches between biosaur2 features & parsed MQ-results):
-            {Counter(features["match_count"])}  <-- displayed features counts are split
-            by # of matches to unique peptide seq.)""",
-        )
-
-        logger.debug("Grouping PFMs")
-        groupPFMs(features)  # modifies in-place --> removes features that couldn't be matched to a peptide seq.,
-        # groups features w/ matching mass & RT, removes the rest introduces unique feature_group_id column:
-        # each entry in the resulting table has a unique combo of feature_group_id + charge
-        # a unique peptide sequence (match) + charge combo can be assigned several feature_group_id's
-        # --> different RT ranges per creation
-        # each feature_group_id (= each feature group) needs to have at least 1 pep. seq. assigned to it
-
-        # transfer seq. to all participants of a feature group
-        features.loc[:, "match"] = features.match.astype(str)
-        features["modified_sequence"] = features["match"].copy()
-        counter = 0
-        for feat, feat_df in features.groupby("feature_group_id"):
-            # only deal with feature groups where there is a need for transfer
-            if (feat != -1) & (0 in feat_df["match_count"].values):
-                counter += 1
-                # assign sequ. occuring in feature group - retrieval of seq. is so convoluted due to empty stings
-                features.loc[feat_df[(feat_df["match_count"] == 0)].index, "modified_sequence"] = list(
-                    filter(bool, feat_df["match"].unique())
-                )[0]
-        # prepare some columns in preparation for later merging w/ TRFP results
-        features["source"] = "biosaur2"
-        features["level1_biosaur"] = ""
-        features.loc[features.match_count > 0, "level1_biosaur"] = "x"
-        features["level2_biosaur"] = ""
-        features.loc[
-            ((features.match_count == 0) & (features.feature_group_id != -1)),
-            "level2_biosaur",
-        ] = "x"
-        features["feature_group_id"] = features["feature_group_id"].astype(str)
-        features["feature_id"] = features["feature_id"].astype(str)
-        features["label"] = features[["feature_group_id", "feature_id", "level1_biosaur"]].agg("|".join, axis=1)
-        features["mz_rounded"] = features["mz"].round(3)
-        features["charge"] = features["charge"].astype(str)
-        features["mz_rounded"] = features["mz_rounded"].astype(str)
-        features["datasource_featureID_z_mz"] = features[["source", "label", "charge", "mz_rounded"]].agg(
-            "_".join, axis=1
-        )
-        features["intensity_lists"] = features["mono_hills_intensity_list"]
-        # calc. individual RT values - assumption: equally spaced
-        features["rt_lists"] = features.apply(lambda row: np.linspace(row.rtStart, row.rtEnd, row.nScans), axis=1)
-        features["area"] = features.apply(
-            lambda row: AUC(np.array(row["rt_lists"]), np.array(row["mono_hills_intensity_list"])),
-            axis=1,
-        )
-
-        logger.log(
-            VERBOSE,
-            f"""biosaur2 features table w/ grouped PFMs, shape={features.shape},
-            # features assigned to a group={len(features[features.feature_group_id != -1])},
-            # unique feature_group_ids={len(features.feature_group_id.drop_duplicates())},
-            # # unique peptide seq (incl. mods)={len(features.match.drop_duplicates())},
-            # # of feature groups with peptide ID transfer={counter}""",
-        )
-
-        if features.shape[0] == 0:
-            logger.warning(f"{rf_name} - no features left after grouping, the rest will be skipped")
-            continue
-
-        if run_trfp_xic:
-            # TRFP can be run a second time - this time in XIC mode - on a query of rt start & end & masses,
-            # build from features table
-            mz_table = second_trfp_xics_mode(
-                features, rawfile_path, xic_input_json, xic_output_json, min_charge, max_charge
-            )
-
-            # concat biosaur & TRFP tables below each other
-            feat_biosaur_trfp = pd.concat([features, mz_table], axis=0)
-            feature_out_df = feat_biosaur_trfp
-        else:
-            # only biosaur, no TRFP XIC
-            feature_out_df = features
-
-        # reduce to those entries w/ identification
-        feature_out_df_filt = feature_out_df[feature_out_df.modified_sequence.str.len() > 0].copy()
-        feature_out_df_filt["raw_file"] = rf_name
-        if logger.isEnabledFor(logging.DEBUG):
-            # intermediate output, only written for debugging (-vv)
-            feature_out_df_filt.to_parquet(id_features_output, index=False)
-            logger.debug(f"{rf_name}: wrote identified features to {id_features_output}")
-
-        # transform feature-centric table /w separate CS to CSD format per feature_group_id ("wide" table),
-        # using area as intensity measure - can have several occurences per modified_sequence!
-        csd_table = pd.DataFrame(
-            [aggregate_csd(g) for _, g in feature_out_df_filt.groupby("feature_group_id")]
-        )  # basically a pivot transformation, bringing charges into wide format
-        csd_table.rename(
-            columns={k: v for k, v in zip(csd_table.columns, csd_table.columns.astype(str))},
-            inplace=True,
-        )
-        csd_table = csd_table.reindex(columns=sorted(csd_table.columns))
-        csd_table.to_parquet(
-            csd_output, index=False
-        )  # save the CSD per feature groups - not yet aggregated to peptides & with abs. intensity values
-        logger.log(VERBOSE, f"{rf_name}: wrote {csd_table.shape[0]} feature groups to {csd_output}")
-
-        # annotate & create reduced version w/ only 1 CSD per seq. & raw file based on max. nr. of CS & andromeda score
-        selected_df = select_best_csd_per_sequence(csd_table, charge_cols)
+    one_csd_df_per_raw_n_seq = []
+    for csd_path in csd_paths:
+        selected_df = select_best_csd_per_sequence(pd.read_parquet(csd_path), charge_cols)
         if selected_df.empty:
-            logger.warning(f"{rf_name} - no CSDs with unambiguous sequence, nothing to add to the combined output")
+            logger.warning(f"{csd_path} - no CSDs with unambiguous sequence, nothing to add to the combined output")
             continue
         one_csd_df_per_raw_n_seq.append(selected_df)
 
-    logger.info(f"CSD processing of all raw files of {msms_file_path} completed")
-
     if not one_csd_df_per_raw_n_seq:
         logger.warning(f"no CSDs available for any raw file of {msms_file_path}, no combined output written")
-        return
+        return None
 
     # combine outputs per msms.txt
     combined = pd.concat(one_csd_df_per_raw_n_seq, axis=0)
@@ -620,3 +695,4 @@ def extract_csd_of_1mq_file_per_raw(
     logger.info(
         f"CSDs combined for {msms_file_path}, annotated and reduced to best CSD per seq. & raw file: {output_path}"
     )
+    return output_path

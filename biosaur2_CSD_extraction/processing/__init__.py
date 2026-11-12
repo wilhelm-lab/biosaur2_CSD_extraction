@@ -6,13 +6,21 @@ from .annotation import (
     select_best_csd_per_sequence,
     select_best_row,
 )
-from .csd import extract_csd_of_1mq_file_per_raw
+from .csd import (
+    RawFileTask,
+    combine_csds_of_1mq_file,
+    extract_csd_of_1raw_file,
+    prepare_raw_file_tasks,
+)
 from .evidence import extract_ms2_csd_of_1mq_file
 from .feature_matching import groupPFMs, matchPSM
 from .psm import read_fixed_mods, read_MQ
 
 __all__ = [
-    "extract_csd_of_1mq_file_per_raw",
+    "RawFileTask",
+    "prepare_raw_file_tasks",
+    "extract_csd_of_1raw_file",
+    "combine_csds_of_1mq_file",
     "extract_ms2_csd_of_1mq_file",
     "groupPFMs",
     "matchPSM",

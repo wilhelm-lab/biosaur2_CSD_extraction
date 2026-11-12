@@ -9,7 +9,7 @@ Filtering, grouping & aggregation follow the MS1 pipeline as closely as possible
     - ProForma translation via psm_utils, incl. fixed modifications from summary.txt (as in :func:`.psm.read_MQ`)
     - grouping of co-eluting charge states per raw file & modified sequence by overlapping RT windows
       (as in :func:`.feature_matching.groupPFMs`)
-    - one wide CSD row per feature group (as in :func:`.csd.extract_csd_of_1mq_file_per_raw`), reduced to the best
+    - one wide CSD row per feature group (as in :func:`.csd.extract_csd_of_1raw_file`), reduced to the best
       CSD per raw file & modified sequence via :func:`.annotation.select_best_csd_per_sequence`
 
 Author: Ayla Schröder
