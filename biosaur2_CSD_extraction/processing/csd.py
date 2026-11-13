@@ -170,7 +170,7 @@ def second_trfp_xics_mode(
     computes trapezoidal AUC values. Returns an mz_table DataFrame that can be
     concatenated with the biosaur2 feature table.
 
-    TRFP is invoked via the HPC SLURM module ``thermorawfileparser/1.4.3``.
+    TRFP is invoked via the HPC SLURM module ``thermorawfileparser/2.0.0-dev``.
 
     Note: this XIC mode contains no quality criteria — all returned signals are
     included regardless of feature quality.
@@ -395,6 +395,7 @@ class RawFileTask:
 
     @property
     def features_path(self) -> Path:
+        """biosaur2 feature table of the raw file (``<raw file>.features.tsv`` next to it)."""
         return self.base_path / f"{self.rf_name}.features.tsv"
 
     @property
@@ -403,6 +404,7 @@ class RawFileTask:
         return self.base_path / f"{self.rf_name}_csd_fg.parquet"
 
     def __str__(self) -> str:
+        """The raw file path, e.g. for log messages & the item names of :func:`~..common.run_parallel`."""
         return str(self.rawfile_path)
 
 

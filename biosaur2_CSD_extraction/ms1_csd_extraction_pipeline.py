@@ -1,14 +1,13 @@
-"""complete CSD extraction pipeline, can also be used to extract MS1-features independent of CSD
+"""MS1-level charge state distribution (CSD) extraction pipeline; can also be used to extract MS1 features only
 
-based on Gorshkov et al., 2024, but with adjustments to suit our case.
-Added convenience functions & different CSD aggregation
+Based on Gorshkov et al., 2024, w/ convenience functions & a different CSD aggregation.
 
 major steps of the pipeline:
 
 1.  Finds all rawfiles recursively from the specified root directory
     and converts them to MS1 level mzML using ThermoRawFileParser.
 
-    this utilizes the ThermoRawFileParser module on wilhelmlab slurm
+    this uses the ThermoRawFileParser module of the wilhelmlab slurm cluster
 
 2.  Finds all mzML files recursively from the specified root directory
     and extracts features using biosaur2.
@@ -187,6 +186,7 @@ def runner(args: argparse.Namespace) -> int:
             complete_msms.append(msms_path)
 
     def combine_fn(msms_path: Path):
+        """phase 3 for 1 msms.txt: combine the CSDs of its raw files into the project-centric output"""
         return combine_csds_of_1mq_file(
             msms_path,
             [csd_paths[task] for task in tasks_per_msms[msms_path] if csd_paths[task] is not None],

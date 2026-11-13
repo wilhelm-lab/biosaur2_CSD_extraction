@@ -1,3 +1,5 @@
+"""Shared constants, logging setup, file discovery & parallel execution of the CSD extraction pipelines."""
+
 from .constants import (
     PROTON,
     VERBOSE,

@@ -1,6 +1,6 @@
 """Interface for running ThermoRawFileParser (TRFP) to convert Thermo .raw files to MS1-level mzML.
 
-TRFP is invoked via the HPC SLURM module ``thermorawfileparser/1.4.3``.
+TRFP is invoked via the HPC SLURM module ``thermorawfileparser/2.0.0-dev``.
 """
 
 import subprocess
@@ -14,7 +14,7 @@ def raw_to_mzml(rawfile_path: Path):
     """Convert a single Thermo .raw file to a centroided MS1-level mzML file.
 
     Loads ThermoRawFileParser via the HPC SLURM module
-    ``thermorawfileparser/1.4.3``. The output mzML is written to the same
+    ``thermorawfileparser/2.0.0-dev``. The output mzML is written to the same
     directory as the input raw file (TRFP default behaviour).
 
     Args:

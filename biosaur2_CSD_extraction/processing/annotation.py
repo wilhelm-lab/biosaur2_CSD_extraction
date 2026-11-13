@@ -10,21 +10,6 @@ import numpy as np
 import pandas as pd
 
 
-def cs_are_consecutive(cs: list) -> bool:
-    """Check if charge states are consecutive / skipped charge states
-
-    Args:
-        cs (list): list of charge states
-
-    Returns:
-        bool: True if input list contains consecutive CS, otherwise False
-
-    Author:
-        Ayla Schröder
-    """
-    return sorted(cs) == list(range(min(cs), max(cs) + 1))
-
-
 def peptide_length_unimod(sequence: str) -> int:
     """Number of amino acids in a peptide sequence annotated with UNIMOD modifications.
 

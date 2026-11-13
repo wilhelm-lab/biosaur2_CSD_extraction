@@ -1,3 +1,6 @@
+"""Processing steps of the CSD extraction: PSM reading, feature matching & grouping, CSD aggregation &
+annotation."""
+
 from .annotation import (
     add_peptide_annotations,
     create_csd_vector_columns,
