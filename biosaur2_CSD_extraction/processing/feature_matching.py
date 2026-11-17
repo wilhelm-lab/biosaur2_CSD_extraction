@@ -58,7 +58,6 @@ def matching_idx(
         Ayla Schröder
     """
     reference = 3
-    # TODO consider using a certain RT tolerance
     base_combo = (
         (df["rtStart"] < single_entry[se_rt_start]).astype(int)
         + (df["rtEnd"] > single_entry[se_rt_end]).astype(int)
@@ -82,6 +81,8 @@ def matchPSM(psm, features, faims_mode=False):
     For each matched feature the peptide proforma sequence and Andromeda score
     are appended to the ``match`` and ``andromeda_score`` columns in-place via
     semicolon concatenation, allowing multiple PSMs to match a single feature.
+    A PSM that matches more than one feature is ambiguous: it is only logged (debug level) & assigned to none of
+    them.
 
     Adjusted from Gorshkov et al., 2024.
 
@@ -104,17 +105,12 @@ def matchPSM(psm, features, faims_mode=False):
         se_charge="charge",
     )
     if sum(match_index) > 1:
-        logger.debug(f"PSM {psm['proforma']} matches {sum(match_index)} features")
-        # TODO add proper handling!
-        # FIXME
+        logger.debug(f"PSM {psm['proforma']} matches {sum(match_index)} features; not kept")
 
     elif sum(match_index) == 1:
-        features.loc[match_index, "match"] += (
-            f";{psm['proforma']}"  # during 'apply' cycles of matchPSM(), several PSMs could match a particular feature
-        )
-        # FIXME
-
-        # also save andromeda score! - TODO do this in a more elegant way
+        # during 'apply' cycles of matchPSM(), several PSMs could match a particular feature
+        features.loc[match_index, "match"] += f";{psm['proforma']}"
+        # also save andromeda score
         features.loc[match_index, "andromeda_score"] += f";{psm['score']}"
 
 
@@ -158,7 +154,6 @@ def groupPFMs(features, faims_mode=False):
             cv = features.at[index, "FAIMS"]
 
             # select other features based on similar mass and overlapping elution to current feature
-            # TODO look for other criteria in addition, e.g. feature shape (spectral angle) to match feature groups
             if faims_mode:
                 join_candidates = features[
                     (np.abs(features["massCalib"] - mass) / mass < mzTol).astype(int)
@@ -221,9 +216,6 @@ def groupPFMs(features, faims_mode=False):
                 # create a new group w/ new feature_group_id
                 features.loc[group_ind, "feature_group_id"] = feature_group_id
                 feature_group_id += 1
-
-    # features that don't fit into any group (mass or RT are off), are dropped
-    # <-- TODO reconsider in future, how to use more features!
 
     logger.debug("Resolving duplicate charge states within feature groups")
     features_mapped = features.drop(features.index[features["feature_group_id"] == -1], axis=0)

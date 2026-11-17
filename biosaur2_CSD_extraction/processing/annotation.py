@@ -64,24 +64,6 @@ def number_of_different_CS_per_pept_from_columns(df: pd.DataFrame) -> pd.Series:
     return ((df != 0) & df.notna()).sum(axis=1)
 
 
-def number_of_different_CS_per_pept_from_single_column_w_vector(ser: pd.Series) -> pd.Series:
-    """Count per peptide the non-zero entries of its charge state vector.
-
-    To be applied to a single column containing either observed or relative charge state vectors,
-    e.g. `ser = df["csd_vector"]`.
-
-    Args:
-        ser (pd.Series): column where each cell is a charge state vector (list of numbers)
-
-    Returns:
-        pd.Series: number of non-zero entries (= observed charge states) per vector
-
-    Author:
-        Ayla Schröder
-    """
-    return ser.apply(lambda x: sum(v != 0 for v in x))
-
-
 def create_csd_vector_columns(
     df: pd.DataFrame,
     charge_cols: Iterable = ["1", "2", "3", "4", "5", "6"],

@@ -12,7 +12,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from psm_utils.io import read_file
 from psm_utils.io.maxquant import MSMSReader
 from psm_utils.psm import PSM
 
@@ -120,6 +119,22 @@ def handle_old_mq_mods(seq: str) -> str:
     return seq
 
 
+class LegacyAwareMSMSReader(MSMSReader):
+    """psm_utils reader for MaxQuant msms.txt that also handles the legacy phospho notation (e.g. ``pS``).
+
+    psm_utils can't parse the legacy notation, so every modified sequence is converted w/
+    :func:`handle_old_mq_mods` before parsing. Sequences in the current notation are unaffected.
+
+    Author:
+        Ayla Schröder
+    """
+
+    @staticmethod
+    def _parse_peptidoform(modified_seq: str, charge: int):
+        """Parse a MaxQuant modified sequence (w/ legacy phospho notation converted) to a psm_utils Peptidoform."""
+        return MSMSReader._parse_peptidoform(handle_old_mq_mods(modified_seq), charge)
+
+
 def read_fixed_mods(summary_path: Path, missing_ok: bool = False) -> list[str]:
     """Read the fixed modifications (MaxQuant notation) of a search from its summary.txt.
 
@@ -193,9 +208,8 @@ def standardize_termini(proforma: str) -> str:
 def mq_modified_sequence_to_proforma(modified_sequence: str, fixed_mod_tuples: list[tuple[str, list[str]]]) -> str:
     """Translate a MaxQuant modified sequence (e.g. from evidence.txt) into the notation used by :func:`read_MQ`.
 
-    Same steps as in :func:`read_MQ`: psm_utils parsing, renaming to UNIMOD, applying fixed modifications &
-    :func:`standardize_termini`. Legacy phospho notation (e.g. ``pS``) is converted before parsing, cause psm_utils
-    can't parse it.
+    Same steps as in :func:`read_MQ`: psm_utils parsing (incl. legacy phospho notation, e.g. ``pS``, see
+    :class:`LegacyAwareMSMSReader`), renaming to UNIMOD, applying fixed modifications & :func:`standardize_termini`.
 
     Args:
         modified_sequence: MaxQuant modified sequence, e.g. ``_(Acetyl (Protein N-term))AM(Oxidation (M))CK_``.
@@ -208,7 +222,7 @@ def mq_modified_sequence_to_proforma(modified_sequence: str, fixed_mod_tuples: l
         Ayla Schröder
     """
     # charge is needed for parsing, but is stripped below again
-    peptidoform = MSMSReader._parse_peptidoform(handle_old_mq_mods(modified_sequence), 1)
+    peptidoform = LegacyAwareMSMSReader._parse_peptidoform(modified_sequence, 1)
     peptidoform.rename_modifications(modification_mapping)
     peptidoform.add_fixed_modifications(fixed_mod_tuples)
     peptidoform.apply_fixed_modifications()
@@ -220,7 +234,7 @@ def mq_to_dict(p: PSM) -> dict:
     """Extract relevant fields from a psm_utils PSM object into a flat dict.
 
     Selects the subset of PSM and peptidoform properties needed downstream:
-    proforma sequence (with legacy phospho notation resolved), plain sequence,
+    proforma sequence (w/o charge), plain sequence,
     evidence ID, precursor charge, spectrum metadata, and quality scores.
 
     Adjusted from Gorshkov et al., 2024.
@@ -233,9 +247,7 @@ def mq_to_dict(p: PSM) -> dict:
     """
     return {
         # ------ from the peptidoform obj. (part of the PSM obj.):
-        "proforma": re.sub(
-            r"/\d+$", "", handle_old_mq_mods(p.peptidoform.proforma)
-        ),  # added handling of old MQ mods here, TODO this needs testing
+        "proforma": re.sub(r"/\d+$", "", p.peptidoform.proforma),  # w/o charge
         "sequence": p.peptidoform.sequence,
         "evidence": int(p.metadata["Evidence ID"]) if p.metadata["Evidence ID"] != "None" else None,
         "charge": p.peptidoform.precursor_charge,  # this is the precursor charge
@@ -258,7 +270,8 @@ def read_MQ(
     """Read MaxQuant msms.txt, apply modifications, and return quality-filtered PSMs.
 
     Steps performed:
-        1. Parse msms.txt via psm_utils into a PSMList.
+        1. Parse msms.txt via psm_utils into a PSMList (incl. legacy phospho notation, e.g. ``pS``, see
+           :class:`LegacyAwareMSMSReader`).
         2. Rename variable modifications to UNIMOD notation using
            ``modification_mapping``.
         3. Add and apply fixed modifications (Carbamidomethyl on C is always
@@ -282,11 +295,8 @@ def read_MQ(
         ``proforma``, ``mass``, ``charge``, ``rt``, and ``ppm_shift`` columns.
     """
     logger.log(VERBOSE, f"Reading PSMs from {msms_file}")
-    psms = read_file(str(msms_file))
-
+    psms = LegacyAwareMSMSReader(msms_file).read_file()
     logger.debug(f"parsed {len(psms)} PSMs with psm_utils")
-    psm_frame = pd.DataFrame([mq_to_dict(psm) for psm in psms])
-    logger.debug(psm_frame, extra={"header": f"psm_frame (parsed MQ output), shape={psm_frame.shape}"})
 
     psms.rename_modifications(modification_mapping)
 
@@ -297,6 +307,7 @@ def read_MQ(
     psm_frame = pd.DataFrame([mq_to_dict(psm) for psm in psms])
     # c-term modifications to modifications of the last AA, add unmodified C- and N-termini
     psm_frame["proforma"] = psm_frame["proforma"].apply(standardize_termini)
+    logger.debug(psm_frame, extra={"header": f"psm_frame (parsed MQ output), shape={psm_frame.shape}"})
     psm_frame["theor_mass"] = psm_frame["proforma"].apply(
         compute_monoisotopic_mass
     )  # done here w/ Method by Noah, cause value of psm_utils didn't cover mods in same way (?)

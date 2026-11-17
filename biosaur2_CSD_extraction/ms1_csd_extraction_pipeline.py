@@ -21,8 +21,7 @@ major steps of the pipeline:
     is the first dir below the root that looks like a PXD ID, otherwise the first dir below the root.
 
 ---
-Gorshkov code taken from the zip archive provided together with the
-Gorshkov et al., 2024 publication:
+Gorshkov code taken from the zip archive provided together with the Gorshkov et al., 2024 publication:
 
 Exploiting Charge State Distribution To Probe Intramolecular Interactions in
 Gas-Phase Phosphopeptides and Enhance Proteomics Analyses
@@ -77,7 +76,6 @@ def runner(args: argparse.Namespace) -> int:
     run_trfp = args.run_trfp
     run_bs = args.run_bs
     overwrite = args.overwrite
-    run_trfp_xic = args.run_trfp_xic
     min_charge = args.min_charge
     max_charge = args.max_charge
     out_dir = Path(args.out_dir) if args.out_dir else root_dir / OUT_DIR_NAME
@@ -169,11 +167,8 @@ def runner(args: argparse.Namespace) -> int:
     # phase 2, per raw file (across all msms.txt files): match PSMs to features, group them & build CSDs
     raw_tasks = [task for tasks in tasks_per_msms.values() for task in tasks]
     csd_paths: dict = {}
-    extract_csd_fn = partial(
-        extract_csd_of_1raw_file, run_trfp_xic=run_trfp_xic, min_charge=min_charge, max_charge=max_charge
-    )
     n_failed += run_parallel(
-        extract_csd_fn, raw_tasks, "CSD - per raw file", log_level, max_workers=args.n_jobs, results=csd_paths
+        extract_csd_of_1raw_file, raw_tasks, "CSD - per raw file", log_level, max_workers=args.n_jobs, results=csd_paths
     )
 
     # phase 3, per msms.txt: combine the CSDs of its raw files - only if none of its raw files failed
@@ -250,15 +245,8 @@ if __name__ == "__main__":
         "created CSD tables in parquet format",
         action="store_true",  # stores the value True to the variable overwrite if -w is an CL argument
     )
-    parser.add_argument(
-        "-x",
-        "--run_trfp_xic",
-        help="flag to run TRFP a second time, this time in xic mode, based on the biosaur2 features "
-        "to extract more XICs from raw data - contains no QC criteria! Usually NOT done.",
-        action="store_true",  # stores the value True to the variable run_trfp_xic if -x is an CL argument
-    )
 
-    # for ORIGIN, modifications are not relevant atm --> no support integrated rn
+    # modifications are not relevant atm --> no support integrated rn
     # parser.add_argument('-p', '--minprob',
     #     help="Minimal probability of modification-sites, defaults to 0.95",
     #     default=0.95, type=float

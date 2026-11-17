@@ -1,141 +1,28 @@
-"""Charge State Distribution (CSD) extraction: XIC integration, feature group aggregation,
+"""Charge State Distribution (CSD) extraction: feature AUC integration, feature group aggregation,
 and per-raw-file CSD table generation.
 
 This module implements the core CSD preparation described in Gorshkov et al.,
 2024, with the following adjustments:
   - Aggregation across charges uses trapezoidal AUC instead of apex intensity.
-  - An optional second TRFP XIC pass can supplement biosaur2 features with
-    additional charge states not detected in the initial feature extraction.
   - Feature grouping and sequence transfer are handled upstream in
     :mod:`feature_matching`.
 
 Core logic taken from / adjusted from Gorshkov et al., 2024.
 """
 
-import json
 import logging
-import subprocess
 from ast import literal_eval
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from subprocess import CalledProcessError
 
 import numpy as np
 import pandas as pd
 
-from ..common import PROTON, VERBOSE, find_raw_dir, logger
+from ..common import VERBOSE, find_raw_dir, logger
 from .annotation import add_peptide_annotations, select_best_csd_per_sequence
 from .feature_matching import groupPFMs, matchPSM
 from .psm import read_fixed_mods, read_MQ
-
-
-def extract_feature_properties(group, faims_mode=False):
-    """Aggregate mass and RT properties per feature group for use as TRFP XIC query input.
-
-    Applied to a sub-DataFrame belonging to a single ``feature_group_id``.
-    Returns one row per unique peptide sequence assigned to the group, with:
-    ``mass`` (mean), ``rtApex`` (mean), ``rtStart`` (min), ``rtEnd`` (max), and
-    optionally ``FAIMS`` (mean).
-
-    Only groups that have at least one peptide sequence assigned are processed;
-    the function returns ``None`` for groups without any match.
-
-    Taken from Gorshkov et al., 2024.
-
-    Args:
-        group: Sub-DataFrame for a single ``feature_group_id``, containing
-            ``match``, ``massCalib``, ``rtApex``, ``rtStart``, ``rtEnd``, and
-            optionally ``FAIMS`` columns.
-        faims_mode: If ``True``, also aggregate the ``FAIMS`` column.
-            Defaults to ``False``.
-
-    Returns:
-        DataFrame indexed by peptide sequence with aggregated properties, or
-        ``None`` if no sequence is assigned to the group.
-    """
-    # this is a check to only process feature groups that have a peptide sequence assigned
-    group["sequence"] = group["match"].str.replace(r"\/\d+?", "", regex=True)
-    sequence_vect = group.loc[group["match"].astype(str) != "", "sequence"].str.split(";", expand=True).values.flatten()
-    sequence_vect = np.unique(sequence_vect[sequence_vect is not None])
-
-    if len(sequence_vect) > 0:
-        if faims_mode:
-            feat_vect = [
-                group.agg(
-                    {
-                        "massCalib": "mean",
-                        "rtApex": "mean",
-                        "rtStart": "min",
-                        "rtEnd": "max",
-                        "FAIMS": "mean",
-                    }
-                ).values.reshape(1, -1)
-                for _ in sequence_vect
-            ]
-            frame = pd.DataFrame(
-                np.concatenate(feat_vect),
-                columns=["mass", "rtApex", "rtStart", "rtEnd", "FAIMS"],
-                index=sequence_vect,
-            )
-        else:
-            feat_vect = [
-                group.agg(
-                    {
-                        "massCalib": "mean",
-                        "rtApex": "mean",
-                        "rtStart": "min",
-                        "rtEnd": "max",
-                    }
-                ).values.reshape(1, -1)
-                for _ in sequence_vect
-            ]
-            frame = pd.DataFrame(
-                np.concatenate(feat_vect),
-                columns=["mass", "rtApex", "rtStart", "rtEnd"],
-                index=sequence_vect,
-            )
-        return frame
-
-
-def expand_charges(row, min_charge, max_charge, mode):
-    """Expand a single feature group entry across a range of charge states with theoretical m/z values.
-
-    Applied to a row from the aggregated feature group table. For each charge
-    state in ``[min_charge, max_charge]`` the theoretical m/z is computed as
-    ``mass / charge + PROTON * mode``. The resulting DataFrame has one row per
-    charge state and retains RT, mass, proforma, and feature_group_id from
-    *row*.
-
-    Taken from Gorshkov et al., 2024.
-
-    Args:
-        row: A single row of the aggregated feature group table, containing
-            ``feature_group_id``, ``mass``, ``rtStart``, ``rtEnd``, ``rtApex``,
-            ``proforma``, and optionally ``FAIMS``.
-        min_charge: Minimum charge state to include.
-        max_charge: Maximum charge state to include.
-        mode: Ion mode factor (``+1`` for positive, ``-1`` for negative).
-
-    Returns:
-        DataFrame with one row per charge state, indexed by
-        ``"<feature_group_id>_<z>"``.
-    """
-    charge = np.arange(min_charge, max_charge + 1).reshape(-1, 1)  # creates a 2D array
-    mz = row["mass"] / charge + PROTON * mode  # 2D array
-    index = [f"{row['feature_group_id']}_{z[0]}" for z in charge]
-    result = pd.DataFrame(mz, columns=["mz"], index=index)
-    result["z"] = charge
-    result["mass"] = row["mass"]  # mean of feature group
-    result["rt_start"] = row["rtStart"]  # min RT of feature group
-    result["rt_end"] = row["rtEnd"]  # max RT of feature group
-    result["rt"] = row["rtApex"]  # mean rtApex of feature group
-    result["proforma"] = row["proforma"]
-    result["feature_group_id"] = row["feature_group_id"]
-    if "FAIMS" in row.keys():
-        result["scan_filter"] = f"ms cv={row['FAIMS']}"
-
-    return result
 
 
 def AUC(x, y) -> float:
@@ -153,176 +40,6 @@ def AUC(x, y) -> float:
     # x = RTs, y = intensities
     # element-wise addition / subtraction operation
     return (0.5 * (y[1:] + y[:-1]) * (x[1:] - x[:-1])).sum()
-
-
-def second_trfp_xics_mode(
-    features,
-    rawfile_path,
-    xic_input_json,
-    xic_output_json,
-    min_charge: int,
-    max_charge: int,
-):
-    """Run ThermoRawFileParser in XIC mode to extract chromatograms for all feature groups.
-
-    Builds a JSON query table covering the full charge state range for every
-    feature group, submits it to TRFP, reads the resulting chromatograms, and
-    computes trapezoidal AUC values. Returns an mz_table DataFrame that can be
-    concatenated with the biosaur2 feature table.
-
-    TRFP is invoked via the HPC SLURM module ``thermorawfileparser/2.0.0-dev``.
-
-    Note: this XIC mode contains no quality criteria — all returned signals are
-    included regardless of feature quality.
-
-    Args:
-        features: biosaur2 feature DataFrame (with ``feature_group_id`` and
-            ``match`` columns already populated).
-        rawfile_path: Path to the original ``.raw`` file.
-        xic_input_json: Path where the TRFP JSON query file will be written.
-        xic_output_json: Path where TRFP writes its chromatogram output.
-        min_charge: Lower bound of the charge state range for XIC queries.
-        max_charge: Upper bound of the charge state range for XIC queries.
-
-    Returns:
-        DataFrame of XIC-derived features with AUC intensities, formatted to
-        match the biosaur2 feature table schema for downstream concatenation.
-
-    Raises:
-        RuntimeError: If the TRFP invocation fails.
-        Exception: If the returned chromatograms are misaligned with the query table.
-    """
-    # per PFM group (feature_group_id) extract mass & RT value ranges
-    # there can still be several entries for the same peptide seq., but then with diff. e.g. RT values each time
-    # --> different starting points for subsequent TRFP XIC
-    agg_feature_groups = (
-        features[features.feature_group_id != -1]
-        .groupby("feature_group_id")
-        .apply(extract_feature_properties, include_groups=False)
-    )
-    agg_feature_groups.index.names = ["feature_group_id", "proforma"]
-    agg_feature_groups.reset_index(inplace=True)
-
-    # making mz-table with all theoretical m/z values, args: row, min_charge, max_charge, mode
-    mz_table_raw = pd.concat(
-        agg_feature_groups.apply(expand_charges, axis=1, args=(min_charge, max_charge, 1)).tolist()
-    )  # agg_feature_groups table, but exploded across range of CSs --> calc. all putative m/z
-    # reduce mz_table to the actually measured m/z range
-    mz_table = mz_table_raw[
-        (mz_table_raw.mz >= np.floor(features["mz"].min())) & (mz_table_raw.mz <= np.ceil(features["mz"].max()))
-    ].copy()  # w/o copy, get SettingWithCopyWarning
-
-    mz_table["tolerance"] = 5
-    mz_table["tolerance_unit"] = "ppm"
-    mz_table["comment"] = (
-        mz_table.index
-    )  # this is the feature_group_id, based on which the calc. was started & the charge
-    logger.log(
-        VERBOSE,
-        f"""mz_table (agg. PFM groups w/ all hypothetical CS + m/zs) | all calc. m/z: {mz_table_raw.shape},
-        reduced to measured m/z range: {mz_table.shape} | total # PFM groups: {agg_feature_groups.shape[0]}""",
-    )
-
-    # TRFP searches based on mz (w/ a tolerance of 5ppm) & rt_start & rt_end
-    with open(xic_input_json, "w") as xic_input:
-        # some columns need to be dropped for creation of TRFP query json input file
-        json.dump(
-            mz_table.drop(["z", "mass", "proforma", "rt", "feature_group_id"], axis=1)
-            .apply(lambda row: {k: v for k, v in zip(row.index, row)}, axis=1)
-            .tolist(),
-            xic_input,
-        )
-
-    # run TRFP in xic mode: returns chromatogram data based on JSON filter input, specifying neither output dir or file,
-    # writes to the input directory.
-    try:
-        logger.log(VERBOSE, f"Using TRFP to extract data for {mz_table.shape[0]} candidate XICs")
-        _ = subprocess.run(
-            [
-                "bash",
-                "-c",
-                f"""set -e
-                module load thermorawfileparser/2.0.0-dev
-                ThermoRawFileParser xic -i={rawfile_path} -j={xic_input_json}
-                module unload thermorawfileparser/2.0.0-dev""",
-            ],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=True,
-        )
-    except CalledProcessError as e:
-        std_err = e.stderr.decode("utf-8") if e.stderr else ""
-        raise RuntimeError(f"TRFP XIC extraction via HPC slurm module failed for {rawfile_path}:\n{std_err}") from e
-
-    # reading TRFP xic output
-    """ TRFP xic data has following structure:
-    chromatograms.keys() > dict_keys(['OutputMeta', 'Content'])
-    chromatograms['OutputMeta'] > {'base64': False, 'timeunit': 'minutes'}
-    chromatograms['Content'] > list of dicts like the following:
-
-        {'Meta':
-            {'MzStart': 377.5270677699096, 'MzEnd': 377.53084305946373, 'RtStart': 14.6846118442667,
-            'RtEnd': 15.0878532621333, 'Comment': '725_3'},
-            'RetentionTimes': [14.684611844266668, 14.718002039466667, 14.751485913066666, 14.784717992,
-            14.819194054399999, 14.852729885333334, 14.885959831466666, 14.9191609616, 14.952982055733335,
-            14.986495130666666, 15.021114705333334, 15.055632289866667, 15.087853262133333],
-            'Intensities': [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 41378.09765625]
-        }
-    """
-    with open(xic_output_json, "r") as xic_output:
-        chromatograms = json.load(xic_output)
-
-    # integrity check
-    if not np.all(mz_table["comment"] == [cr["Meta"]["Comment"] for cr in chromatograms["Content"]]):
-        logger.critical("Misalignment between XICs and mz_table!")
-        raise Exception("Misalignment; processing failed")
-    # calculating areas - the following 2 operations ASSUME the ORDER is PRESERVED
-    mz_table["area"] = [
-        AUC(np.array(cr["RetentionTimes"]), np.array(cr["Intensities"])) for cr in chromatograms["Content"]
-    ]
-    mz_table["intensity_lists"] = [cr["Intensities"] for cr in chromatograms["Content"]]
-    mz_table["rt_lists"] = [cr["RetentionTimes"] for cr in chromatograms["Content"]]
-    # reduce to those entries that contain a signal
-    mz_table = mz_table[~(mz_table.area.isna() | (mz_table.area == 0))].copy()
-    # prepare some columns in preparation for later merging w/ TRFP results
-    mz_table["source"] = "TRFP"
-    mz_table["feature_group_id"] = mz_table["comment"].str.split("_", expand=True).iloc[:, 0]  # .astype(int)
-    mz_table.insert(0, "feature_id", range(1, 1 + len(mz_table)))
-    mz_table["feature_id"] = mz_table["feature_id"].astype(str)
-    mz_table["label"] = mz_table[["feature_group_id", "feature_id"]].agg("|".join, axis=1)
-    mz_table["mz_rounded"] = mz_table["mz"].round(3)
-    mz_table = mz_table.rename(
-        columns={
-            "z": "charge",
-            "proforma": "modified_sequence",
-            # ---- below: agg. from biosaur, no direct equivalent
-            "rt_start": "min_rt_start",
-            "rt_end": "max_rt_end",
-            "mass": "mean_calib_mass",
-            "rt": "mean_rt_apex",
-        }
-    )
-    mz_table["charge"] = mz_table["charge"].astype(str)
-    mz_table["mz_rounded"] = mz_table["mz_rounded"].astype(str)
-    mz_table["level1_TRFP"] = ""
-    tmp_sideways_merge = (
-        mz_table.reset_index()
-        .merge(
-            features,
-            on=["modified_sequence", "feature_group_id", "charge"],
-            how="inner",
-        )
-        .set_index("index")
-    )
-    mz_table.loc[tmp_sideways_merge.index, "level1_TRFP"] = "x"
-    del tmp_sideways_merge
-    mz_table["level2_TRFP"] = ""
-    mz_table.loc[(mz_table.level1_TRFP != "x"), "level2_TRFP"] = "x"
-    mz_table["datasource_featureID_z_mz"] = mz_table[["source", "label", "charge", "mz_rounded"]].agg("_".join, axis=1)
-
-    logger.log(VERBOSE, f"Retrieved MS1 TRFP XICs: {mz_table.shape}")
-    return mz_table
 
 
 def aggregate_csd(g) -> dict:
@@ -367,7 +84,6 @@ def aggregate_csd(g) -> dict:
         # list is not empty
         result["min_andromeda_score"] = min(tmp)
 
-    # TODO fix below in case TRFP XIC is used - doesn't work atm due to column names
     result["mean_calib_mass"] = g["massCalib"].mean()
     result["mean_rt_apex"] = g["rtApex"].mean()
     result["min_rt_start"] = g["rtStart"].min()
@@ -415,6 +131,9 @@ def prepare_raw_file_tasks(msms_file_path: Path, overwrite: bool) -> list[RawFil
     skipped w/ a warning. Raw files w/ an existing ``_csd_fg.parquet`` are reused unless *overwrite* is set - if
     that's the case for all raw files, msms.txt isn't parsed at all.
 
+    Known limitation: the fixed modifications are read once per msms.txt (from its ``summary.txt``), i.e. all raw
+    files of a search are assumed to share the same fixed modifications.
+
     Args:
         msms_file_path: Path to the MaxQuant ``msms.txt`` file. Sibling files ``summary.txt`` and ``evidence.txt``
             must exist.
@@ -448,9 +167,7 @@ def prepare_raw_file_tasks(msms_file_path: Path, overwrite: bool) -> list[RawFil
         return tasks
 
     # modified from Gorshkov et al., 2024 extract_CSD_phospho.py main()
-    # extract fixed modifications from summary.txt --> assumption: all raw files of a search share the same fixed mods
-    # TODO later: might want to differentiate raw files, look at commit 7bc647c90ce088ef38a5cecbd5f95a5585e9c222
-    # (but needs some more work)
+    # fixed modifications from summary.txt, read once per msms.txt (see docstring)
     fixed_mods = read_fixed_mods(msms_file_path.parent / "summary.txt")
     psm_frame = read_MQ(msms_file_path, fixed_mods)
     psms_per_raw = dict(list(psm_frame.groupby("run")))
@@ -466,12 +183,7 @@ def prepare_raw_file_tasks(msms_file_path: Path, overwrite: bool) -> list[RawFil
     return prepared
 
 
-def extract_csd_of_1raw_file(
-    task: RawFileTask,
-    run_trfp_xic: bool,
-    min_charge: int,
-    max_charge: int,
-) -> Path | None:
+def extract_csd_of_1raw_file(task: RawFileTask) -> Path | None:
     """Phase 2 of the CSD extraction of an msms.txt: CSDs per feature group of a single raw file.
 
     1. Loads the corresponding biosaur2 ``.features.tsv`` file.
@@ -479,8 +191,7 @@ def extract_csd_of_1raw_file(
        (:func:`~.feature_matching.groupPFMs`).
     3. Propagates peptide sequences to ungrouped charge state features within each group.
     4. Computes trapezoidal AUC intensities for each feature.
-    5. Optionally runs a second TRFP XIC pass to supplement biosaur2 features (:func:`second_trfp_xics_mode`).
-    6. Writes a wide-format CSD parquet (one row per feature group, columns = charge states) & for debugging (-vv)
+    5. Writes a wide-format CSD parquet (one row per feature group, columns = charge states) & for debugging (-vv)
        an identified-features parquet.
 
     Modified from Gorshkov et al., 2024.
@@ -488,15 +199,11 @@ def extract_csd_of_1raw_file(
     Args:
         task: Raw file task from :func:`prepare_raw_file_tasks`. If its ``psms`` are ``None``, the existing
             ``_csd_fg.parquet`` is reused.
-        run_trfp_xic: If ``True``, run a second TRFP XIC pass after biosaur2 matching to extract additional
-            charge-state chromatograms.
-        min_charge: Minimum charge state to include in the CSD (only used for TRFP XIC).
-        max_charge: Maximum charge state to include in the CSD (only used for TRFP XIC).
 
     Returns:
         Path to the ``_csd_fg.parquet``; ``None`` if no features are left after grouping.
     """
-    rf_name, rawfile_path, base_path, psms = task.rf_name, task.rawfile_path, task.base_path, task.psms
+    rf_name, base_path, psms = task.rf_name, task.base_path, task.psms
     features_path, csd_output = task.features_path, task.csd_output
     if psms is None:
         logger.info(f"{csd_output} file already exists, reusing it for the combined output")
@@ -505,10 +212,6 @@ def extract_csd_of_1raw_file(
     logger.info(f"{rf_name}: processing {psms.shape[0]} PSMs")
 
     id_features_output = base_path / f"{rf_name}_identified_features_biosaur.parquet"
-    if run_trfp_xic:
-        xic_input_json = base_path / f"{rf_name}_mz.json"
-        xic_output_json = base_path / f"{rf_name}.json"
-        id_features_output = base_path / f"{rf_name}_identified_features_biosaur_n_trfp.parquet"
 
     # load features extracted by biosaur2
     features = pd.read_csv(
@@ -564,7 +267,7 @@ def extract_csd_of_1raw_file(
             features.loc[feat_df[(feat_df["match_count"] == 0)].index, "modified_sequence"] = list(
                 filter(bool, feat_df["match"].unique())
             )[0]
-    # prepare some columns in preparation for later merging w/ TRFP results
+    # source & label columns (source is kept in the CSD table, the rest only in the debug output)
     features["source"] = "biosaur2"
     features["level1_biosaur"] = ""
     features.loc[features.match_count > 0, "level1_biosaur"] = "x"
@@ -601,22 +304,8 @@ def extract_csd_of_1raw_file(
         logger.warning(f"{rf_name} - no features left after grouping, the rest will be skipped")
         return None
 
-    if run_trfp_xic:
-        # TRFP can be run a second time - this time in XIC mode - on a query of rt start & end & masses,
-        # build from features table
-        mz_table = second_trfp_xics_mode(
-            features, rawfile_path, xic_input_json, xic_output_json, min_charge, max_charge
-        )
-
-        # concat biosaur & TRFP tables below each other
-        feat_biosaur_trfp = pd.concat([features, mz_table], axis=0)
-        feature_out_df = feat_biosaur_trfp
-    else:
-        # only biosaur, no TRFP XIC
-        feature_out_df = features
-
     # reduce to those entries w/ identification
-    feature_out_df_filt = feature_out_df[feature_out_df.modified_sequence.str.len() > 0].copy()
+    feature_out_df_filt = features[features.modified_sequence.str.len() > 0].copy()
     feature_out_df_filt["raw_file"] = rf_name
     if logger.isEnabledFor(logging.DEBUG):
         # intermediate output, only written for debugging (-vv)
