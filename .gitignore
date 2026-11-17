@@ -14,7 +14,7 @@ build/*
 !*.rb   # ruby
 !*.toml
 
-!requirements_frozen.txt
+!requirements.txt
 
 # ...even if they are in subdirectories
 !*/
