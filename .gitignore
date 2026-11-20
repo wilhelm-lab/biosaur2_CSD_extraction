@@ -5,16 +5,23 @@ build/*
 
 # Do not ignore these files:
 !.gitignore
+!LICENSE
 !*.ipynb
 !*.md
 !*.py
 !*.yml
 !*.yaml
 !*.sh
-!*.rb   # ruby
+# ruby
+!*.rb
 !*.toml
 
-!requirements.txt
+!requirements*.txt
 
 # ...even if they are in subdirectories
 !*/
+
+# build artifacts (after the !*/ re-include above, so they stay ignored)
+build/
+dist/
+*.egg-info/

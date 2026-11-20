@@ -1,29 +1,55 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "biosaur2_CSD_extraction"
 description = "Pipeline using TRFP & biosaur2 to extract precursor charge state distribution (CSD) feature groups from MS1 of raw files"
 version = "0.1.0"
-dynamic = ["readme"]
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
 
 authors = [
         {name = "Ayla Schröder", email = "ayla.schroeder@tum.de" },
 ]
 
-classifiers=[
-        'Development Status :: 4 - Beta',
-        # Indicate who your project is intended for
-        'Intended Audience :: Computational Biologists, Developer',
-        'Topic :: Computational Mass Spectrometry',
-        # The license as you wish (should match "license" above)
-        # 'License :: OSI Approved :: BSD License',
-        'Programming Language :: Python :: 3',
-        'Programming Language :: Python :: 3.10',
-        'Programming Language :: Python :: 3.11',
-        'Programming Language :: Python :: 3.12',
-        ]
+classifiers = [
+        "Development Status :: 4 - Beta",
+        "Intended Audience :: Science/Research",
+        "Intended Audience :: Developers",
+        "Topic :: Scientific/Engineering :: Bio-Informatics",
+        "Operating System :: POSIX :: Linux",
+        "Programming Language :: Python :: 3",
+        "Programming Language :: Python :: 3.10",
+        "Programming Language :: Python :: 3.11",
+        "Programming Language :: Python :: 3.12",
+]
 
+# ThermoRawFileParser (only needed for --run_trfp) is an external tool & not installable via pip, see README
+dependencies = [
+        "biosaur2>=0.2.35",     # called as CLI tool
+        "numpy>=1.24",
+        "pandas>=2.0",
+        "psm-utils>=1.5",
+        "pyarrow>=14",          # parquet in- & output
+        "pyteomics>=4.7",
+]
 
-[tool.setuptools.dynamic]
-readme = {file = ["README.md"]}
+[project.optional-dependencies]
+dev = [
+        "pre-commit",
+        "pytest",
+        "ruff",
+]
+
+[project.urls]
+Repository = "https://github.com/wilhelm-lab/biosaur2_CSD_extraction"
+Issues = "https://github.com/wilhelm-lab/biosaur2_CSD_extraction/issues"
+
+[tool.setuptools.packages.find]
+include = ["biosaur2_CSD_extraction*"]
 
 [tool.ruff]
 line-length = 120
