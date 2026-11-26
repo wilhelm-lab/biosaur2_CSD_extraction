@@ -8,7 +8,8 @@ Filtering, grouping & aggregation follow the MS1 pipeline as closely as possible
     - decoy removal & score >= 70 (as in :func:`.psm.read_MQ`)
     - ProForma translation via psm_utils, incl. fixed modifications from summary.txt (as in :func:`.psm.read_MQ`)
     - grouping of co-eluting charge states per raw file & modified sequence by overlapping RT windows
-      (as in :func:`.feature_matching.groupPFMs`)
+      (as in :func:`.feature_matching.groupPFMs`), duplicate charge states within a group are resolved as there:
+      consecutive ones are merged, disjoint ones removed (see :func:`resolve_duplicate_charge_states`)
     - one wide CSD row per feature group (as in :func:`.csd.extract_csd_of_1raw_file`), reduced to the best
       CSD per raw file & modified sequence via :func:`.annotation.select_best_csd_per_sequence`
 
@@ -170,11 +171,49 @@ def load_filtered_evidence(
     return df
 
 
+def resolve_duplicate_charge_states(df: pd.DataFrame) -> pd.DataFrame:
+    """Resolve charge states occurring several times within a feature group, analog to groupPFMs of the MS1 pipeline.
+
+    Per feature group & charge state w/ several entries:
+        - consecutive (the RT windows of the entries form a chain of overlapping windows, sorted by RT start): the
+          entry w/ the highest intensity is kept (MS1: the feature w/ the highest apex intensity)
+        - disjoint (>= 1 gap between the RT windows of the entries): all entries of this charge state are removed
+          from the feature group, the other charge states stay (MS1: the scan lists of the features have a gap > 1
+          missing scan; RT windows instead of scan lists, as the evidence.txt has no scans)
+
+    Args:
+        df: filtered evidence w/ the columns feature_group_id, charge (str), rt_start, rt_end & Intensity
+
+    Returns:
+        df w/ at most 1 entry per feature group & charge state
+
+    Author:
+        Ayla Schröder
+    """
+    keys = ["feature_group_id", "charge"]
+    df = df.sort_values(keys + ["rt_start", "rt_end"], kind="mergesort")
+    # gap between an entry & all entries of the same group & charge state before it (sorted by RT start)
+    latest_previous_end = df.groupby(keys, sort=False)["rt_end"].cummax()
+    latest_previous_end = latest_previous_end.groupby([df[k] for k in keys], sort=False).shift()
+    disjoint = (df["rt_start"] > latest_previous_end).groupby([df[k] for k in keys], sort=False).transform("any")
+    n_cases = int((df.groupby(keys, sort=False)["rt_start"].transform("size") > 1).sum())  # entries involved
+    logger.debug(
+        f"""duplicate charge states: {n_cases} entries involved,
+        {int(disjoint.sum())} of them in disjoint cases (removed)"""
+    )
+    df = df[~disjoint]
+
+    n_before = len(df)
+    df = df.sort_values("Intensity", ascending=False, kind="mergesort").drop_duplicates(keys)
+    logger.debug(f"merged {n_before - len(df)} consecutive duplicate charge states within feature groups")
+    return df
+
+
 def aggregate_evidence_csds(df: pd.DataFrame) -> pd.DataFrame:
     """Group co-eluting charge states & pivot them into 1 wide CSD row per feature group, analog to aggregate_csd.
 
-    In case a charge state occurs several times within a feature group, the entry w/ the highest intensity is kept
-    (in the MS1 pipeline, the feature w/ the highest apex intensity is kept for consecutive duplicates).
+    In case a charge state occurs several times within a feature group, consecutive entries are merged (highest
+    intensity kept) & disjoint ones removed, as in the MS1 pipeline (see :func:`resolve_duplicate_charge_states`).
 
     Args:
         df: filtered evidence, as returned by :func:`load_filtered_evidence`
@@ -191,9 +230,7 @@ def aggregate_evidence_csds(df: pd.DataFrame) -> pd.DataFrame:
     df["feature_group_id"] = assign_feature_groups(df)
     df["charge"] = df["Charge"].astype(int).astype(str)
 
-    n_before = len(df)
-    df = df.sort_values("Intensity", ascending=False, kind="mergesort").drop_duplicates(["feature_group_id", "charge"])
-    logger.debug(f"removed {n_before - len(df)} duplicate charge states within feature groups")
+    df = resolve_duplicate_charge_states(df)
 
     group_cols = ["raw_file", "feature_group_id"]
     intensities = df.pivot(index=group_cols, columns="charge", values="Intensity")
