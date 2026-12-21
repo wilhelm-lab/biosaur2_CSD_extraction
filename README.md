@@ -154,7 +154,9 @@ Questions & bug reports: please open an [issue](https://github.com/wilhelm-lab/b
 
 ## Acknowledgements
 
-Many thanks to the contributor **Noah Nußbaumer**
+Many thanks to the contributors:
+- **Noah Nußbaumer**
+- **Annette Seitz**
 
 The MS1 CSD extraction builds on the code published with Gorshkov & Kjeldsen, Anal. Chem. 2024, 96, 1167–1177
 ([supplementary code](https://pubs.acs.org/doi/suppl/10.1021/acs.analchem.3c04270/suppl_file/ac3c04270_si_004.zip)),
